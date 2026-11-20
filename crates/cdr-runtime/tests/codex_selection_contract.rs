@@ -280,3 +280,77 @@ async fn junction_retarget_after_handoff_cannot_change_the_spawned_image_or_host
     client.close().await.unwrap();
     fs::remove_dir(link).unwrap();
 }
+
+/// The old installed Windows Store package is removed on update. Only an
+/// exact official package pin may rebind, and only to another official
+/// package; neither the sandbox nor PATH is a permitted replacement.
+fn packaged_codex(root: &Path, version: &str, cli: &str) -> PathBuf {
+    let exe = root
+        .join("Program Files/WindowsApps")
+        .join(format!("OpenAI.Codex_{version}_x64__2p2nqsd0c76g0"))
+        .join("app/resources/codex.exe");
+    fs::create_dir_all(exe.parent().unwrap()).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_cdr-offline-soak"), &exe).unwrap();
+    fs::write(exe.with_file_name("probe-version.txt"), cli).unwrap();
+    fs::write(exe.with_file_name("codex-code-mode-host.exe"), b"fixture").unwrap();
+    exe
+}
+
+#[test]
+fn missing_official_store_pin_rebinds_only_to_registered_official_package() {
+    use cdr_runtime::runtime_paths::PathSource;
+    let root = tempfile::tempdir().unwrap();
+    let missing = root.path().join(
+        "Program Files/WindowsApps/OpenAI.Codex_26.1106.6628.0_x64__2p2nqsd0c76g0/app/resources/codex.exe"
+    );
+    let latest = packaged_codex(root.path(), "26.1111.9664.0", "0.169.1");
+    let local = bundle(root.path(), "unrelated", "0.200.0", true, 200);
+    let environment = BTreeMap::from([("CODEX_EXE".into(), missing.display().to_string())]);
+    let paths = RuntimePaths::resolve(
+        &environment,
+        &inputs(root.path(), vec![local, latest.clone()]),
+    )
+    .unwrap();
+    assert_eq!(paths.codex_exe, latest);
+    assert_eq!(paths.codex_exe_source, PathSource::StorePackage);
+    assert_eq!(paths.codex_selection.as_ref().unwrap().version, "0.169.1");
+}
+
+#[test]
+fn automatic_store_mode_does_not_select_an_unrelated_higher_version() {
+    let root = tempfile::tempdir().unwrap();
+    let latest = packaged_codex(root.path(), "26.1111.9664.0", "0.169.1");
+    let local = bundle(root.path(), "unrelated", "0.200.0", true, 200);
+    let environment = BTreeMap::from([("CODEX_EXE".into(), "auto".into())]);
+    let paths = RuntimePaths::resolve(
+        &environment,
+        &inputs(root.path(), vec![local, latest.clone()]),
+    )
+    .unwrap();
+    assert_eq!(paths.codex_exe, latest);
+}
+
+#[test]
+fn removed_non_official_or_unreadable_pin_must_not_be_rebound() {
+    let root = tempfile::tempdir().unwrap();
+    let latest = packaged_codex(root.path(), "26.1111.9664.0", "0.169.1");
+    for bad_path in [
+        root.path().join("other/old/codex.exe"),
+        root.path().join("Program Files/WindowsApps/OpenAI.Codex_26.1106.6628.0_x64__wrongpublisher/app/resources/codex.exe"),
+        root.path().join("WindowsApps/OpenAI.Codex_26.1106.6628.0_x64__2p2nqsd0c76g0/app/resources/codex.exe"),
+    ] {
+        let env = BTreeMap::from([("CODEX_EXE".into(), bad_path.display().to_string())]);
+        let result = RuntimePaths::resolve(&env, &inputs(root.path(), vec![latest.clone()]));
+        assert!(result.is_err(), "untrusted path must not be rebound: {}", bad_path.display());
+    }
+}
+
+#[test]
+fn existing_official_store_pin_remains_an_explicit_pin() {
+    let root = tempfile::tempdir().unwrap();
+    let old = packaged_codex(root.path(), "26.1106.6628.0", "0.167.0");
+    let latest = packaged_codex(root.path(), "26.1111.9664.0", "0.169.1");
+    let environment = BTreeMap::from([("CODEX_EXE".into(), old.display().to_string())]);
+    let paths = RuntimePaths::resolve(&environment, &inputs(root.path(), vec![latest])).unwrap();
+    assert_eq!(paths.codex_exe, old);
+}

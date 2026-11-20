@@ -45,6 +45,9 @@ pub(super) fn select(
         .map(clean_executable)
         .filter(|v| !v.is_empty())
     {
+        if raw.eq_ignore_ascii_case("auto") || expired_official_store_pin(raw, inputs) {
+            return automatic(home, inputs, deadline, true);
+        }
         let configured = expand_home(raw, &inputs.user_home);
         let path = if configured.is_absolute() {
             configured
@@ -53,7 +56,47 @@ pub(super) fn select(
         };
         return pinned(path, deadline);
     }
-    automatic(home, inputs, deadline)
+    automatic(home, inputs, deadline, false)
+}
+
+/// A removed Store update is the only explicit missing pin eligible for
+/// rebinding. Unknown paths and unreadable pins still fail closed.
+pub(super) fn expired_official_store_pin(raw: &str, inputs: &PathInputs) -> bool {
+    let configured = expand_home(raw, &inputs.user_home);
+    let path = if configured.is_absolute() {
+        configured
+    } else {
+        inputs.root.join(configured)
+    };
+    official_store_executable(&path)
+        && matches!(fs::metadata(&path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+}
+
+fn official_store_executable(path: &Path) -> bool {
+    let normalized = normalize(path);
+    let parts: Vec<&str> = normalized
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    if parts.len() < 7 {
+        return false;
+    }
+    let n = parts.len();
+    let package_parts: Vec<&str> = parts[n - 4].split('_').collect();
+    parts[n - 6] == "program files"
+        && parts[n - 5] == "windowsapps"
+        && parts[n - 3] == "app"
+        && parts[n - 2] == "resources"
+        && parts[n - 1] == "codex.exe"
+        && package_parts.len() == 5
+        && package_parts[0] == "openai.codex"
+        && package_parts[1].split('.').count() == 4
+        && package_parts[1]
+            .split('.')
+            .all(|piece| !piece.is_empty() && piece.bytes().all(|byte| byte.is_ascii_digit()))
+        && matches!(package_parts[2], "x64" | "arm64" | "x86")
+        && package_parts[3].is_empty()
+        && package_parts[4] == "2p2nqsd0c76g0"
 }
 
 fn pinned(path: PathBuf, deadline: Instant) -> Result<CodexSelection, RuntimePathError> {
@@ -96,29 +139,33 @@ fn automatic(
     home: &Path,
     inputs: &PathInputs,
     deadline: Instant,
+    store_only: bool,
 ) -> Result<CodexSelection, RuntimePathError> {
     let mut candidates: Vec<_> = inputs
         .local_app_candidates
         .iter()
+        .filter(|p| !store_only || official_store_executable(p))
         .map(|p| (p.clone(), source(p, PathSource::LocalAppBin)))
         .collect();
     let sandbox = home.join(".sandbox-bin/codex.exe");
-    match fs::metadata(&sandbox) {
-        Ok(meta) if meta.is_file() => candidates.push((sandbox, PathSource::SandboxBin)),
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            return Err(failed(format!(
-                "cannot observe {}: {error}",
-                sandbox.display()
-            )));
+    if !store_only {
+        match fs::metadata(&sandbox) {
+            Ok(meta) if meta.is_file() => candidates.push((sandbox, PathSource::SandboxBin)),
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(failed(format!(
+                    "cannot observe {}: {error}",
+                    sandbox.display()
+                )));
+            }
+            _ => {}
         }
-        _ => {}
+        candidates.extend(
+            inputs
+                .path_candidates
+                .iter()
+                .map(|p| (p.clone(), source(p, PathSource::Path))),
+        );
     }
-    candidates.extend(
-        inputs
-            .path_candidates
-            .iter()
-            .map(|p| (p.clone(), source(p, PathSource::Path))),
-    );
     let mut observations = Vec::new();
     let mut ranked = Vec::new();
     let mut seen = std::collections::BTreeSet::new();

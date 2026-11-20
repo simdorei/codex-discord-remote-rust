@@ -299,9 +299,12 @@ pub fn run(path: &Path) -> Result<String, String> {
     }
     let mut inputs = discovery::discover_inputs(&request.environment, request.root)
         .map_err(|e| e.to_string())?;
-    if super::helpers::env_path(&request.environment, "CODEX_EXE")
+    let configured = super::helpers::env_path(&request.environment, "CODEX_EXE")
         .map(super::helpers::clean_executable)
-        .is_none_or(str::is_empty)
+        .unwrap_or_default();
+    if configured.is_empty()
+        || configured.eq_ignore_ascii_case("auto")
+        || super::selection::expired_official_store_pin(configured, &inputs)
     {
         inputs
             .local_app_candidates
@@ -335,7 +338,7 @@ fn store_packages(deadline: Instant) -> Result<Vec<PathBuf>, String> {
     let windows =
         std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from("C:/Windows"), PathBuf::from);
     let shell = windows.join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    let script = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $p=@(Get-AppxPackage -Name OpenAI.Codex -ErrorAction Stop | ForEach-Object { Join-Path $_.InstallLocation 'app\\resources\\codex.exe' }); ConvertTo-Json -InputObject $p -Compress";
+    let script = "$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $p=@(Get-AppxPackage -Name OpenAI.Codex -ErrorAction Stop | Where-Object { $_.PackageFamilyName -eq 'OpenAI.Codex_2p2nqsd0c76g0' } | ForEach-Object { Join-Path $_.InstallLocation 'app\\resources\\codex.exe' }); ConvertTo-Json -InputObject $p -Compress";
     let output = cdr_windows_native::capture_bounded(
         &shell,
         &[
