@@ -30,8 +30,10 @@ pub struct RuntimeInstanceGuard {
     lock_path: PathBuf,
     #[cfg(windows)]
     _native: cdr_windows_native::SingleInstance,
+    #[cfg(target_os = "macos")]
+    _file_lock: fs::File,
     #[cfg(unix)]
-    _socket: std::os::unix::net::UnixListener,
+    socket: Option<std::os::unix::net::UnixListener>,
     #[cfg(unix)]
     socket_path: PathBuf,
 }
@@ -42,6 +44,8 @@ impl RuntimeInstanceGuard {
         let lock_path = root.join(LOCK_NAME);
         #[cfg(windows)]
         let native = acquire_windows(root)?;
+        #[cfg(target_os = "macos")]
+        let file_lock = acquire_macos(&root.join(".codex_discord_rust.instance.lock"))?;
         #[cfg(unix)]
         let socket_path = lock_path.with_extension("socket");
         #[cfg(unix)]
@@ -73,8 +77,10 @@ impl RuntimeInstanceGuard {
             lock_path,
             #[cfg(windows)]
             _native: native,
+            #[cfg(target_os = "macos")]
+            _file_lock: file_lock,
             #[cfg(unix)]
-            _socket: socket,
+            socket,
             #[cfg(unix)]
             socket_path,
         })
@@ -94,7 +100,8 @@ impl Drop for RuntimeInstanceGuard {
             eprintln!("runtime_lock_cleanup_failed: {error}");
         }
         #[cfg(unix)]
-        if let Err(error) = fs::remove_file(&self.socket_path)
+        if self.socket.is_some()
+            && let Err(error) = fs::remove_file(&self.socket_path)
             && error.kind() != std::io::ErrorKind::NotFound
         {
             eprintln!("runtime_socket_cleanup_failed: {error}");
@@ -151,17 +158,48 @@ fn windows_mutex_name(root: &Path) -> String {
     format!("Local\\CodexDiscordBot_{}", &hex::encode(digest)[..16])
 }
 
+#[cfg(target_os = "macos")]
+fn acquire_macos(path: &Path) -> Result<fs::File, RuntimeInstanceError> {
+    use std::os::unix::fs::OpenOptionsExt;
+
+    // Keep the inode after shutdown so concurrent starters always lock the
+    // same file. A file lock also works beyond Unix socket pathname limits.
+    let file = fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .open(path)
+        .map_err(|source| io_error(path, source))?;
+    file.try_lock().map_err(|error| match error {
+        fs::TryLockError::WouldBlock => RuntimeInstanceError::AlreadyRunning,
+        fs::TryLockError::Error(source) => io_error(path, source),
+    })?;
+    Ok(file)
+}
+
 #[cfg(unix)]
-fn acquire_unix(path: &Path) -> Result<std::os::unix::net::UnixListener, RuntimeInstanceError> {
+fn acquire_unix(
+    path: &Path,
+) -> Result<Option<std::os::unix::net::UnixListener>, RuntimeInstanceError> {
     use std::os::unix::net::{UnixListener, UnixStream};
 
+    // Keep the socket for older runtimes wherever its pathname can be bound.
+    // Longer Mac paths are already protected by the file lock.
+    #[cfg(target_os = "macos")]
+    if std::os::unix::net::SocketAddr::from_pathname(path).is_err() {
+        return Ok(None);
+    }
     if path.exists() {
         if UnixStream::connect(path).is_ok() {
             return Err(RuntimeInstanceError::AlreadyRunning);
         }
         fs::remove_file(path).map_err(|source| io_error(path, source))?;
     }
-    UnixListener::bind(path).map_err(|source| io_error(path, source))
+    UnixListener::bind(path)
+        .map(Some)
+        .map_err(|source| io_error(path, source))
 }
 
 fn write_marker(path: &Path, text: &str) -> Result<(), RuntimeInstanceError> {
