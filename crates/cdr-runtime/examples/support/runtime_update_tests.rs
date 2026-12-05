@@ -120,5 +120,14 @@ fn sealed_cleanup_preserves_all_data_and_markers_without_opening_a_store() {
             .join(".codex_discord_rust.runtime.lock")
             .exists()
     );
-    assert_eq!(std::fs::read_dir(temp.path()).unwrap().count(), names.len());
+    #[cfg(target_os = "macos")]
+    assert!(
+        std::fs::read(temp.path().join(".codex_discord_rust.instance.lock"))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(
+        std::fs::read_dir(temp.path()).unwrap().count(),
+        names.len() + usize::from(cfg!(target_os = "macos"))
+    );
 }
