@@ -1,0 +1,90 @@
+name: MCP gateway contract
+
+on:
+  push:
+    paths:
+      - "crates/cdr-mcp-server/**"
+      - "crates/cdr-core/**"
+      - "crates/cdr-remote-protocol/**"
+      - "crates/cdr-remote-agent/**"
+      - "crates/cdr-windows-native/**"
+      - "fixtures/parity/**"
+      - "remote_mcp_server/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/mcp-gateway-contract.yml"
+  pull_request:
+    paths:
+      - "crates/cdr-mcp-server/**"
+      - "crates/cdr-core/**"
+      - "crates/cdr-remote-protocol/**"
+      - "crates/cdr-remote-agent/**"
+      - "crates/cdr-windows-native/**"
+      - "fixtures/parity/**"
+      - "remote_mcp_server/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "rust-toolchain.toml"
+      - ".github/workflows/mcp-gateway-contract.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Show active Rust toolchain
+        shell: bash
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain
+      - name: Check formatting
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo fmt -p cdr-mcp-server -- --check
+      - name: Run tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo test --locked -p cdr-mcp-server --all-targets -- --test-threads=2
+      - name: Run clippy
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo clippy --locked -p cdr-mcp-server --all-targets -- -D warnings
+      - name: Build gateway image
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker build \
+            -f remote_mcp_server/Dockerfile \
+            -t cdr-mcp-server:ci-${{ github.sha }} \
+            --label org.opencontainers.image.revision=${{ github.sha }} \
+            .
+      - name: Save gateway image artifact
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts/mcp-gateway-linux-${{ github.sha }}
+          docker save cdr-mcp-server:ci-${{ github.sha }} | gzip > artifacts/mcp-gateway-linux-${{ github.sha }}/cdr-mcp-server.tar.gz
+          (cd artifacts/mcp-gateway-linux-${{ github.sha }} && sha256sum cdr-mcp-server.tar.gz > cdr-mcp-server.tar.gz.sha256)
+          docker image inspect cdr-mcp-server:ci-${{ github.sha }} --format '{{.Id}}' > artifacts/mcp-gateway-linux-${{ github.sha }}/image-id.txt
+      - name: Upload gateway image artifact
+        if: matrix.os == 'ubuntu-latest'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mcp-gateway-linux-${{ github.sha }}
+          path: artifacts/mcp-gateway-linux-${{ github.sha }}
+          retention-days: 7

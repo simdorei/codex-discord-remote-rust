@@ -1,6 +1,6 @@
-use cdr_remote_protocol::output::CoreOutput;
+use cdr_remote_protocol::output::{ComputerOutput, CoreOutput};
 use cdr_remote_protocol::{ProjectOperation, ProjectOperationOutput};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 use crate::mcp_http::DispatchOutput;
 
@@ -10,6 +10,11 @@ pub(super) fn parse(
 ) -> Result<ProjectOperation, String> {
     let kind = operation_kind(public_name)
         .ok_or_else(|| format!("unknown local project tool: {public_name}"))?;
+    if public_name == "terminal_exec"
+        && let Some(Value::Null) = arguments.get("environment")
+    {
+        arguments.insert("environment".into(), Value::Object(Map::new()));
+    }
     arguments.insert("kind".into(), Value::String(kind));
     serde_json::from_value(Value::Object(arguments))
         .map_err(|error| format!("invalid tool arguments: {error}"))
@@ -20,6 +25,28 @@ pub(super) fn dispatch_output(output: ProjectOperationOutput) -> Result<Dispatch
         return Ok(DispatchOutput::Image {
             data: data_base64,
             mime_type: image.media_type,
+        });
+    }
+    if let ProjectOperationOutput::Computer(ComputerOutput::ComputerScreenshot {
+        observation_id,
+        window,
+        media_type,
+        data_base64,
+    }) = output
+    {
+        let mime_type = match media_type {
+            cdr_remote_protocol::output::ComputerScreenshotMediaType::Png => "image/png".to_owned(),
+        };
+        let metadata = json!({
+            "kind": "computer_screenshot",
+            "observation_id": observation_id,
+            "window": window,
+            "media_type": mime_type,
+        });
+        return Ok(DispatchOutput::ImageWithMetadata {
+            data: data_base64,
+            mime_type,
+            metadata,
         });
     }
     serde_json::to_value(output)

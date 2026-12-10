@@ -8,14 +8,16 @@ pub enum BrokerError {
     ProjectUnavailable,
     #[error("project scope is owned by another device")]
     ProjectOwnedByAnotherDevice,
-    #[error("ChatGPT session has no active project selection")]
+    #[error("session has no active selection")]
     ActiveSelectionMissing,
-    #[error("ChatGPT session belongs to a different OAuth principal")]
+    #[error("session belongs to a different principal")]
     PrincipalMismatch,
     #[error("local bridge response timed out")]
     ResponseTimeout,
     #[error("local bridge request was cancelled")]
     Cancelled,
+    #[error("local operation outcome is unconfirmed; inspect the result before retrying")]
+    OutcomeUnknown,
     #[error("local bridge returned no result")]
     MissingResult,
     #[error("local bridge returned the wrong result type")]

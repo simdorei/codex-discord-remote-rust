@@ -20,6 +20,19 @@
     "description": "Bring one window listed for the current project or PC selection forward.",
     "inputSchema": {
       "properties": {
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        },
         "window_id": {
           "exclusiveMinimum": 0,
           "title": "Window Id",
@@ -231,7 +244,21 @@
     },
     "description": "List restorable checkpoints created by remote file mutations.",
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        }
+      },
       "title": "checkpoint_listArguments",
       "type": "object"
     },
@@ -310,6 +337,19 @@
         "checkpoint_id": {
           "title": "Checkpoint Id",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
         }
       },
       "required": [
@@ -371,6 +411,19 @@
         "checkpoint_id": {
           "title": "Checkpoint Id",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
         }
       },
       "required": [
@@ -475,6 +528,19 @@
           "minLength": 8,
           "title": "Observation Id",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
         },
         "window_id": {
           "exclusiveMinimum": 0,
@@ -582,6 +648,19 @@
           "title": "Observation Id",
           "type": "string"
         },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        },
         "window_id": {
           "exclusiveMinimum": 0,
           "title": "Window Id",
@@ -674,6 +753,19 @@
         "query": {
           "title": "Query",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
         }
       },
       "required": [
@@ -753,7 +845,21 @@
     },
     "description": "List manifest-defined checks that can run without arbitrary shell access.",
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        }
+      },
       "title": "command_listArguments",
       "type": "object"
     },
@@ -844,6 +950,19 @@
           "title": "Command Id",
           "type": "string"
         },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        },
         "timeout_seconds": {
           "default": 60,
           "title": "Timeout Seconds",
@@ -923,7 +1042,21 @@
     },
     "description": "Show the PC and working folder selected by this conversation.",
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        }
+      },
       "title": "device_infoArguments",
       "type": "object"
     },
@@ -939,6 +1072,18 @@
           "format": "date-time",
           "title": "Expires At",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Selection Id"
         },
         "working_directory": {
           "title": "Working Directory",
@@ -993,6 +1138,19 @@
           "minLength": 8,
           "title": "Observation Id",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
         },
         "start_x": {
           "maximum": 100000,
@@ -1170,6 +1328,19 @@
           },
           "title": "Changes",
           "type": "array"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
         }
       },
       "required": [
@@ -1292,6 +1463,19 @@
         "path": {
           "title": "Path",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
         }
       },
       "required": [
@@ -1367,6 +1551,19 @@
         "path": {
           "title": "Path",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
         },
         "start_line": {
           "default": 1,
@@ -1465,6 +1662,19 @@
           },
           "title": "Paths",
           "type": "array"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
         }
       },
       "required": [
@@ -1546,6 +1756,19 @@
           "default": "origin",
           "title": "Remote",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
         }
       },
       "title": "git_pushArguments",
@@ -1612,6 +1835,19 @@
           ],
           "title": "App",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
         }
       },
       "required": [
@@ -1691,7 +1927,21 @@
     },
     "description": "List session-owned windows in project mode or visible windows in PC mode.",
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        }
+      },
       "title": "list_computer_windowsArguments",
       "type": "object"
     },
@@ -1856,7 +2106,21 @@
     },
     "description": "List supported image files inside the selected project.",
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        }
+      },
       "title": "list_imagesArguments",
       "type": "object"
     },
@@ -1941,6 +2205,19 @@
           "default": "**/*",
           "title": "Pattern",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
         }
       },
       "title": "list_project_filesArguments",
@@ -2029,6 +2306,19 @@
           "title": "Observation Id",
           "type": "string"
         },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        },
         "window_id": {
           "exclusiveMinimum": 0,
           "title": "Window Id",
@@ -2113,7 +2403,21 @@
     },
     "description": "Show the project root and Codex thread bound to this conversation.",
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        }
+      },
       "title": "project_infoArguments",
       "type": "object"
     },
@@ -2157,7 +2461,21 @@
     },
     "description": "Read bounded AGENTS.md, CLAUDE.md, and Codex project rules.",
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        }
+      },
       "title": "project_rulesArguments",
       "type": "object"
     },
@@ -2226,7 +2544,21 @@
     },
     "description": "Show Git state, project rules, and safe commands at a glance.",
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        }
+      },
       "title": "project_statusArguments",
       "type": "object"
     },
@@ -2313,6 +2645,19 @@
           "title": "Path",
           "type": "string"
         },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        },
         "start_line": {
           "default": 1,
           "title": "Start Line",
@@ -2398,7 +2743,21 @@
     },
     "description": "Return a bounded Git diff and per-file line counts.",
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        }
+      },
       "title": "repo_diff_summaryArguments",
       "type": "object"
     },
@@ -2489,7 +2848,21 @@
     },
     "description": "Show branch, changed files, remotes, and upstream distance.",
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        }
+      },
       "title": "repo_statusArguments",
       "type": "object"
     },
@@ -2586,6 +2959,19 @@
         "path": {
           "title": "Path",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
         }
       },
       "required": [
@@ -2629,6 +3015,19 @@
         "path": {
           "title": "Path",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
         }
       },
       "required": [
@@ -2721,6 +3120,19 @@
           "title": "Path",
           "type": "string"
         },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        },
         "url": {
           "title": "Url",
           "type": "string"
@@ -2807,6 +3219,19 @@
     "description": "Capture a permitted active window and issue one-use observation state.",
     "inputSchema": {
       "properties": {
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        },
         "window_id": {
           "exclusiveMinimum": 0,
           "title": "Window Id",
@@ -2862,6 +3287,19 @@
           "minLength": 8,
           "title": "Observation Id",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
         },
         "window_id": {
           "exclusiveMinimum": 0,
@@ -2958,7 +3396,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Bind this ChatGPT conversation to one connected PC and folder.",
+    "description": "Select a PC and folder; metadata-free clients get a selection_id to reuse.",
     "inputSchema": {
       "properties": {
         "connector_resource": {
@@ -2968,6 +3406,19 @@
         "device_id": {
           "title": "Device Id",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
         },
         "working_directory": {
           "title": "Working Directory",
@@ -2994,6 +3445,18 @@
           "format": "date-time",
           "title": "Expires At",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Selection Id"
         },
         "working_directory": {
           "title": "Working Directory",
@@ -3026,7 +3489,7 @@
       "openWorldHint": false,
       "readOnlyHint": true
     },
-    "description": "Select the active Codex project registered for this ChatGPT conversation.",
+    "description": "Select a project; clients without conversation metadata get a selection_id.",
     "inputSchema": {
       "properties": {
         "connector_resource": {
@@ -3036,6 +3499,19 @@
         "project_scope": {
           "title": "Project Scope",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
         }
       },
       "required": [
@@ -3057,6 +3533,18 @@
         "project_name": {
           "title": "Project Name",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Selection Id"
         },
         "thread_id": {
           "title": "Thread Id",
@@ -3099,6 +3587,19 @@
           "minLength": 8,
           "title": "Observation Id",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
         },
         "text": {
           "maxLength": 100000,
@@ -3190,6 +3691,19 @@
     "description": "Change the folder used by this conversation's selected PC.",
     "inputSchema": {
       "properties": {
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        },
         "working_directory": {
           "title": "Working Directory",
           "type": "string"
@@ -3213,6 +3727,18 @@
           "format": "date-time",
           "title": "Expires At",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Selection Id"
         },
         "working_directory": {
           "title": "Working Directory",
@@ -3247,7 +3773,21 @@
     },
     "description": "Return the same bounded Git change report used for review.",
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        }
+      },
       "title": "show_changesArguments",
       "type": "object"
     },
@@ -3340,7 +3880,21 @@
     },
     "description": "Stop this thread's computer control until the project is bound again.",
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        }
+      },
       "title": "stop_computer_controlArguments",
       "type": "object"
     },
@@ -3428,6 +3982,19 @@
           ],
           "default": null,
           "title": "Environment"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
         },
         "shell": {
           "default": "auto",
@@ -3667,6 +4234,19 @@
     "description": "",
     "inputSchema": {
       "properties": {
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        },
         "terminal_window_id": {
           "pattern": "^termwin_[a-f0-9]{16}$",
           "title": "Terminal Window Id",
@@ -3863,6 +4443,19 @@
     "description": "",
     "inputSchema": {
       "properties": {
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        },
         "terminal_window_id": {
           "pattern": "^termwin_[a-f0-9]{16}$",
           "title": "Terminal Window Id",
@@ -4041,6 +4634,19 @@
     "description": "",
     "inputSchema": {
       "properties": {
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        },
         "terminal_window_id": {
           "pattern": "^termwin_[a-f0-9]{16}$",
           "title": "Terminal Window Id",
@@ -4107,6 +4713,19 @@
           "pattern": "^twobs_[a-f0-9]{16}$",
           "title": "Observation Id",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
         },
         "terminal_window_id": {
           "pattern": "^termwin_[a-f0-9]{16}$",
@@ -4317,6 +4936,19 @@
           "title": "Observation Id",
           "type": "string"
         },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        },
         "terminal_window_id": {
           "pattern": "^termwin_[a-f0-9]{16}$",
           "title": "Terminal Window Id",
@@ -4514,7 +5146,21 @@
     },
     "description": "",
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        }
+      },
       "title": "terminal_window_listArguments",
       "type": "object"
     },
@@ -4634,6 +5280,19 @@
           "default": null,
           "title": "Cwd"
         },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        },
         "shell": {
           "default": "powershell",
           "enum": [
@@ -4751,6 +5410,19 @@
           "pattern": "^twobs_[a-f0-9]{16}$",
           "title": "Observation Id",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
         },
         "terminal_window_id": {
           "pattern": "^termwin_[a-f0-9]{16}$",
@@ -4961,6 +5633,19 @@
           "title": "Observation Id",
           "type": "string"
         },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
+        },
         "text": {
           "maxLength": 4096,
           "minLength": 1,
@@ -5072,6 +5757,19 @@
         "path": {
           "title": "Path",
           "type": "string"
+        },
+        "selection_id": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{32}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "For clients without conversation metadata, reuse the selection_id returned by select_device or select_project in this conversation. Omit when first selecting a PC/project. Never reuse another chat's ID."
         }
       },
       "required": [

@@ -1,5 +1,5 @@
 use cdr_remote_protocol::message::{BridgeResult, GatewayCommand};
-use tokio::sync::oneshot;
+use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -25,54 +25,130 @@ impl BridgeBroker {
         cancellation: CancellationToken,
     ) -> Result<BridgeResult, BrokerError> {
         let request_id = command.request_id().to_owned();
+        let (commands, connection_id) = self.reserve_route(route, &cancellation).await?;
+        let permit = tokio::select! {
+            result = tokio::time::timeout(self.request_timeout, commands.reserve_owned()) => {
+                result.map_err(|_| BrokerError::ResponseTimeout)?
+            }
+            () = cancellation.cancelled() => return Err(BrokerError::Cancelled),
+        };
+        let Ok(permit) = permit else {
+            return Err(BrokerError::BridgeUnavailable);
+        };
+        let response_rx = self
+            .accept_reserved_route(
+                route,
+                connection_id,
+                request_id.clone(),
+                permit,
+                command,
+                &cancellation,
+            )
+            .await?;
+        self.await_route_response(request_id, response_rx, &cancellation)
+            .await
+    }
+
+    async fn reserve_route(
+        &self,
+        route: &SessionRoute,
+        cancellation: &CancellationToken,
+    ) -> Result<(mpsc::Sender<GatewayCommand>, Uuid), BrokerError> {
+        if cancellation.is_cancelled() {
+            return Err(BrokerError::Cancelled);
+        }
+        let mut state = self.state.lock().await;
+        if cancellation.is_cancelled() {
+            return Err(BrokerError::Cancelled);
+        }
+        state.prune_expired_routes(chrono::Utc::now());
+        let current = state
+            .sessions
+            .get(&route.session)
+            .filter(|value| value.computer_session_id == route.computer_session_id)
+            .ok_or(BrokerError::ActiveSelectionMissing)?;
+        let (commands, connection_id) = state
+            .devices
+            .get(&current.device_id)
+            .map(|connection| (connection.commands.clone(), connection.connection_id))
+            .ok_or(BrokerError::BridgeUnavailable)?;
+        Ok((commands, connection_id))
+    }
+
+    async fn accept_reserved_route(
+        &self,
+        route: &SessionRoute,
+        connection_id: Uuid,
+        request_id: String,
+        permit: mpsc::OwnedPermit<GatewayCommand>,
+        command: GatewayCommand,
+        cancellation: &CancellationToken,
+    ) -> Result<oneshot::Receiver<BridgeResult>, BrokerError> {
         let (response, response_rx) = oneshot::channel();
-        let commands = {
-            let mut state = self.state.lock().await;
-            let current = state
-                .sessions
-                .get(&route.session)
-                .filter(|value| value.computer_session_id == route.computer_session_id)
-                .ok_or(BrokerError::ActiveSelectionMissing)?;
-            let (commands, connection_id) = state
+        let mut state = self.state.lock().await;
+        if cancellation.is_cancelled() {
+            return Err(BrokerError::Cancelled);
+        }
+        state.prune_expired_routes(chrono::Utc::now());
+        let current = state
+            .sessions
+            .get(&route.session)
+            .filter(|value| value.computer_session_id == route.computer_session_id)
+            .ok_or(BrokerError::ActiveSelectionMissing)?;
+        if current.device_id != route.device_id
+            || state
                 .devices
                 .get(&current.device_id)
-                .map(|connection| (connection.commands.clone(), connection.connection_id))
-                .ok_or(BrokerError::BridgeUnavailable)?;
-            state.pending.insert(
-                request_id.clone(),
-                PendingRequest {
-                    device_id: route.device_id.clone(),
-                    connection_id,
-                    response,
-                },
-            );
-            commands
-        };
-        let sent = tokio::select! {
-            result = tokio::time::timeout(self.request_timeout, commands.send(command)) => result,
-            () = cancellation.cancelled() => {
-                self.state.lock().await.pending.remove(&request_id);
-                return Err(BrokerError::Cancelled);
-            }
-        };
-        if !matches!(sent, Ok(Ok(()))) {
-            self.state.lock().await.pending.remove(&request_id);
+                .is_none_or(|connection| connection.connection_id != connection_id)
+        {
             return Err(BrokerError::BridgeUnavailable);
         }
+        state.pending.insert(
+            request_id,
+            PendingRequest {
+                computer_session_id: route.computer_session_id.clone(),
+                device_id: route.device_id.clone(),
+                connection_id,
+                response,
+            },
+        );
+        let _ = permit.send(command);
+        Ok(response_rx)
+    }
+
+    async fn await_route_response(
+        &self,
+        request_id: String,
+        mut response_rx: oneshot::Receiver<BridgeResult>,
+        cancellation: &CancellationToken,
+    ) -> Result<BridgeResult, BrokerError> {
         let response_result = tokio::select! {
-            result = tokio::time::timeout(self.request_timeout, response_rx) => result,
+            biased;
+            result = tokio::time::timeout(self.request_timeout, &mut response_rx) => result,
             () = cancellation.cancelled() => {
-                self.state.lock().await.pending.remove(&request_id);
-                return Err(BrokerError::Cancelled);
+                return self.resolve_after_cancel(&request_id, &mut response_rx).await;
             }
         };
         match response_result {
             Ok(Ok(result)) => Ok(result),
-            Ok(Err(_)) => Err(BrokerError::MissingResult),
+            Ok(Err(_)) => Err(BrokerError::OutcomeUnknown),
             Err(_) => {
-                self.state.lock().await.pending.remove(&request_id);
-                Err(BrokerError::ResponseTimeout)
+                self.resolve_after_cancel(&request_id, &mut response_rx)
+                    .await
             }
+        }
+    }
+
+    async fn resolve_after_cancel(
+        &self,
+        request_id: &str,
+        response_rx: &mut oneshot::Receiver<BridgeResult>,
+    ) -> Result<BridgeResult, BrokerError> {
+        let mut state = self.state.lock().await;
+        state.pending.remove(request_id);
+        match response_rx.try_recv() {
+            Ok(result) => Ok(result),
+            Err(_) => Err(BrokerError::OutcomeUnknown),
         }
     }
 
@@ -84,7 +160,13 @@ impl BridgeBroker {
             .is_some_and(|value| value.computer_session_id == route.computer_session_id)
         {
             state.sessions.remove(&route.session);
+            state
+                .pending
+                .retain(|_, pending| pending.computer_session_id != route.computer_session_id);
         }
+        state
+            .dormant
+            .retain(|_, dormant| dormant.route.computer_session_id != route.computer_session_id);
     }
 }
 

@@ -1,5 +1,6 @@
 mod auth;
 mod handler;
+mod identity;
 mod tools;
 
 use std::future::Future;
@@ -27,7 +28,15 @@ pub struct ToolCallContext {
 #[derive(Clone, Debug, PartialEq)]
 pub enum DispatchOutput {
     Structured(Value),
-    Image { data: String, mime_type: String },
+    Image {
+        data: String,
+        mime_type: String,
+    },
+    ImageWithMetadata {
+        data: String,
+        mime_type: String,
+        metadata: Value,
+    },
 }
 
 pub trait ToolDispatcher: Send + Sync + 'static {

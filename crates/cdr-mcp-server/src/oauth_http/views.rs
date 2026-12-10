@@ -53,7 +53,7 @@ pub(super) fn approval_form(
         output
     });
     format!(
-        "<h1>Connect ChatGPT to your local project</h1>\
+        "<h1>Connect this app to your local project</h1>\
          <p>Enter the private owner token stored for this MCP server.</p>{feedback}\
          <ul>{permissions}</ul><form method=\"post\" action=\"{}\">\
          <input type=\"hidden\" name=\"request_id\" value=\"{}\">\
