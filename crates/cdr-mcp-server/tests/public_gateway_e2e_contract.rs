@@ -21,6 +21,21 @@ const DEVICE_TOKEN: &str = "a-device-token-with-at-least-32-bytes";
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn oauth_mcp_and_real_agent_complete_a_public_file_read() {
+    run_public_file_roundtrip(MetadataMode::Legacy).await;
+}
+
+#[tokio::test]
+async fn oauth_mcp_generic_selection_and_real_agent_complete_a_public_file_read() {
+    run_public_file_roundtrip(MetadataMode::Generic).await;
+}
+
+#[derive(Clone, Copy)]
+enum MetadataMode {
+    Legacy,
+    Generic,
+}
+
+async fn run_public_file_roundtrip(mode: MetadataMode) {
     let temp = tempfile::tempdir().expect("temporary project");
     std::fs::write(temp.path().join("hello.txt"), "hello through public MCP")
         .expect("seed project file");
@@ -92,20 +107,16 @@ async fn oauth_mcp_and_real_agent_complete_a_public_file_read() {
             "working_directory":temp.path().display().to_string(),
             "connector_resource":PRODUCTION_CONNECTOR_RESOURCE
         }),
+        mode,
     )
     .await;
     assert_eq!(
         selected["result"]["structuredContent"]["device_id"],
         "windows-a"
     );
-    let read = call(
-        &client,
-        &base,
-        3,
-        "read_project_file",
-        json!({"path":"hello.txt","start_line":1,"max_lines":20}),
-    )
-    .await;
+    let read_arguments = file_read_arguments(mode, &selected);
+    let read = call(&client, &base, 3, "read_project_file", read_arguments, mode).await;
+    assert_eq!(read["result"]["isError"].as_bool(), Some(false));
     assert_eq!(
         read["result"]["structuredContent"]["content"],
         "hello through public MCP"
@@ -156,7 +167,16 @@ async fn call(
     id: u64,
     name: &str,
     arguments: Value,
+    mode: MetadataMode,
 ) -> Value {
+    let mut params = json!({
+        "name":name,
+        "arguments":arguments
+    });
+    match mode {
+        MetadataMode::Legacy => params["_meta"] = json!({"openai/session":"public-session-a"}),
+        MetadataMode::Generic => {}
+    }
     post(
         client,
         base,
@@ -164,11 +184,7 @@ async fn call(
             "jsonrpc":"2.0",
             "id":id,
             "method":"tools/call",
-            "params":{
-                "name":name,
-                "arguments":arguments,
-                "_meta":{"openai/session":"public-session-a"}
-            }
+            "params":params
         }),
     )
     .await
@@ -195,4 +211,16 @@ async fn wait_for_device(broker: &BridgeBroker) {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!("Rust agent did not connect to the public gateway");
+}
+
+fn file_read_arguments(mode: MetadataMode, selected: &Value) -> Value {
+    let mut read_arguments = json!({"path":"hello.txt","start_line":1,"max_lines":20});
+    if let MetadataMode::Generic = mode {
+        read_arguments["selection_id"] = json!(
+            selected["result"]["structuredContent"]["selection_id"]
+                .as_str()
+                .expect("generic selection_id")
+        );
+    }
+    read_arguments
 }

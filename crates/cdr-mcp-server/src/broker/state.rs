@@ -17,6 +17,7 @@ pub(super) struct DeviceConnection {
 }
 
 pub(super) struct PendingRequest {
+    pub computer_session_id: String,
     pub device_id: String,
     pub connection_id: Uuid,
     pub response: oneshot::Sender<BridgeResult>,
@@ -33,6 +34,60 @@ pub(super) struct BrokerState {
 }
 
 impl BrokerState {
+    pub(super) fn retire_routes(&mut self, routes: &[SessionRoute]) {
+        for route in routes {
+            self.sessions.remove(&route.session);
+        }
+        self.pending.retain(|_, pending| {
+            !routes
+                .iter()
+                .any(|route| route.computer_session_id == pending.computer_session_id)
+        });
+    }
+
+    pub fn replace_route(&mut self, route: SessionRoute) {
+        let retired = self.retired_routes(&route);
+        self.retire_routes(&retired);
+        self.dormant.retain(|_, dormant| {
+            dormant.route.session != route.session
+                && !(dormant.route.device_id == route.device_id
+                    && dormant.route.thread_id == route.thread_id)
+        });
+        self.sessions.insert(route.session.clone(), route);
+    }
+
+    pub fn prune_expired_routes(&mut self, now: chrono::DateTime<Utc>) {
+        let expired: Vec<SessionRoute> = self
+            .sessions
+            .values()
+            .filter(|route| route.expires_at <= now)
+            .cloned()
+            .collect();
+        self.retire_routes(&expired);
+    }
+
+    pub fn retire_device_thread(&mut self, device_id: &str, thread_id: &str) {
+        let routes: Vec<SessionRoute> = self
+            .sessions
+            .values()
+            .filter(|route| route.device_id == device_id && route.thread_id == thread_id)
+            .cloned()
+            .collect();
+        self.retire_routes(&routes);
+    }
+
+    fn retired_routes(&self, route: &SessionRoute) -> Vec<SessionRoute> {
+        self.sessions
+            .values()
+            .filter(|existing| {
+                existing.session == route.session
+                    || (existing.device_id == route.device_id
+                        && existing.thread_id == route.thread_id)
+            })
+            .cloned()
+            .collect()
+    }
+
     pub fn disconnect(&mut self, device_id: &str, connection_id: Uuid) {
         let is_current = self
             .devices

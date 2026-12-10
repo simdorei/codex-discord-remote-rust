@@ -44,7 +44,12 @@ impl BrokerToolDispatcher {
         self.require_connector(&input.connector_resource)?;
         let output = self
             .broker
-            .select_project(&context.session, &context.subject, &input.project_scope)
+            .select_project_cancellable(
+                &context.session,
+                &context.subject,
+                &input.project_scope,
+                context.cancellation.clone(),
+            )
             .await
             .map_err(|error| error.to_string())?;
         structured(output)
@@ -59,11 +64,12 @@ impl BrokerToolDispatcher {
         self.require_connector(&input.connector_resource)?;
         let output = self
             .broker
-            .select_device(
+            .select_device_cancellable(
                 &context.session,
                 &context.subject,
                 &input.device_id,
                 &input.working_directory,
+                context.cancellation.clone(),
             )
             .await
             .map_err(|error| error.to_string())?;
@@ -78,7 +84,12 @@ impl BrokerToolDispatcher {
         let input: DirectoryArgs = arguments(values)?;
         let output = self
             .broker
-            .set_working_directory(&context.session, &context.subject, &input.working_directory)
+            .set_working_directory_cancellable(
+                &context.session,
+                &context.subject,
+                &input.working_directory,
+                context.cancellation.clone(),
+            )
             .await
             .map_err(|error| error.to_string())?;
         structured(output)
@@ -106,7 +117,11 @@ impl BrokerToolDispatcher {
         empty(&values)?;
         let output = self
             .broker
-            .project_info(&context.session, &context.subject)
+            .project_info_cancellable(
+                &context.session,
+                &context.subject,
+                context.cancellation.clone(),
+            )
             .await
             .map_err(|error| error.to_string())?;
         structured(output)

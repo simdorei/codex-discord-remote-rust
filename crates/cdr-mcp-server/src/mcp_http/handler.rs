@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use super::auth::AuthorizedAccess;
+use super::identity::resolve_identity;
 use super::{DispatchOutput, ToolCallContext, ToolDispatcher, tools};
 use crate::capability::required_scopes;
 
@@ -40,7 +41,12 @@ impl ServerHandler for McpGatewayHandler {
                 "simdorei-local-project",
                 env!("CARGO_PKG_VERSION"),
             ))
-            .with_instructions("Operate the selected local project through its connected agent.")
+            .with_instructions(
+                "Operate the selected local project through its connected agent. \
+                 In generic MCP clients, call select_device or select_project first, then \
+                 reuse the returned selection_id for later tools in the same conversation only. \
+                 Do not reuse selection_id across conversations or clients.",
+            )
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
@@ -78,34 +84,53 @@ impl ServerHandler for McpGatewayHandler {
                 "OAuth scope {missing} is required."
             )));
         }
-        let Some(session) = context
-            .meta
-            .get("openai/session")
-            .and_then(serde_json::Value::as_str)
-            .filter(|session| !session.is_empty())
-        else {
-            return Ok(Self::visible_error(
-                "ChatGPT did not provide conversation session metadata.",
-            ));
-        };
         let Some(subject) = access.0.subject.as_deref() else {
             return Ok(Self::visible_error("OAuth subject is unavailable."));
         };
+        let principal = principal(subject, &access.0.client_id);
+        let mut arguments = request.arguments.unwrap_or_default();
+        let identity = match resolve_identity(
+            context.meta.get("openai/session"),
+            &mut arguments,
+            &name,
+            &principal,
+        ) {
+            Ok(identity) => identity,
+            Err(message) => return Ok(Self::visible_error(message)),
+        };
+        let request_id = request_id(&identity.session, &context);
         let call_context = ToolCallContext {
-            session: session.to_owned(),
-            subject: principal(subject, &access.0.client_id),
-            request_id: request_id(session, &context),
+            session: identity.session,
+            subject: principal,
+            request_id,
             cancellation: context.ct.clone(),
         };
-        let arguments = request.arguments.unwrap_or_default();
         match self
             .dispatcher
-            .dispatch(call_context, name, arguments)
+            .dispatch(call_context, name.clone(), arguments)
             .await
         {
-            Ok(DispatchOutput::Structured(value)) => Ok(CallToolResult::structured(value).into()),
+            Ok(DispatchOutput::Structured(value)) => Ok(structured_result(
+                value,
+                identity.selection_id.as_deref(),
+                &name,
+            )),
             Ok(DispatchOutput::Image { data, mime_type }) => {
                 Ok(CallToolResult::success(vec![ContentBlock::image(data, mime_type)]).into())
+            }
+            Ok(DispatchOutput::ImageWithMetadata {
+                data,
+                mime_type,
+                metadata,
+            }) => {
+                let mut result = CallToolResult::success(vec![
+                    ContentBlock::text(
+                        "Use observation_id from structuredContent for exactly one input action within 30 seconds.",
+                    ),
+                    ContentBlock::image(data, mime_type),
+                ]);
+                result.structured_content = Some(metadata);
+                Ok(result.into())
             }
             Err(message) => Ok(Self::visible_error(message)),
         }
@@ -130,4 +155,28 @@ fn request_id(session: &str, context: &RequestContext<RoleServer>) -> String {
 
 fn hex_digest(value: &[u8]) -> String {
     hex::encode(Sha256::digest(value))
+}
+
+fn structured_result(
+    value: serde_json::Value,
+    selection_id: Option<&str>,
+    tool: &str,
+) -> CallToolResponse {
+    let Some(selection_id) = selection_id else {
+        return CallToolResult::structured(value).into();
+    };
+    if !matches!(
+        tool,
+        "select_device" | "select_project" | "device_info" | "set_working_directory"
+    ) {
+        return CallToolResult::structured(value).into();
+    }
+    let serde_json::Value::Object(mut object) = value else {
+        return CallToolResult::structured(value).into();
+    };
+    object.insert(
+        "selection_id".to_owned(),
+        serde_json::Value::String(selection_id.to_owned()),
+    );
+    CallToolResult::structured(serde_json::Value::Object(object)).into()
 }

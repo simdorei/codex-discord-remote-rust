@@ -1,5 +1,6 @@
 use cdr_remote_protocol::message::GatewayCommand;
 use chrono::{TimeDelta, Utc};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use super::BridgeBroker;
@@ -18,12 +19,40 @@ impl BridgeBroker {
         device_id: &str,
         working_directory: &str,
     ) -> Result<DeviceSelection, BrokerError> {
+        self.select_device_cancellable(
+            session,
+            subject,
+            device_id,
+            working_directory,
+            CancellationToken::new(),
+        )
+        .await
+    }
+
+    pub async fn select_device_cancellable(
+        &self,
+        session: &str,
+        subject: &str,
+        device_id: &str,
+        working_directory: &str,
+        cancellation: CancellationToken,
+    ) -> Result<DeviceSelection, BrokerError> {
         validate_directory(working_directory)?;
-        let _selection = self.selection.lock().await;
+        let _selection = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err(BrokerError::Cancelled),
+            guard = self.selection.lock() => guard,
+        };
         let route = self
-            .prepare_device_route(session, subject, device_id, working_directory)
+            .prepare_device_route(
+                session,
+                subject,
+                device_id,
+                working_directory,
+                &cancellation,
+            )
             .await?;
-        self.activate_device_route(&route).await?;
+        self.activate_device_route(&route, cancellation).await?;
         Ok(device_selection(&route))
     }
 
@@ -33,16 +62,42 @@ impl BridgeBroker {
         subject: &str,
         working_directory: &str,
     ) -> Result<DeviceSelection, BrokerError> {
+        self.set_working_directory_cancellable(
+            session,
+            subject,
+            working_directory,
+            CancellationToken::new(),
+        )
+        .await
+    }
+
+    pub async fn set_working_directory_cancellable(
+        &self,
+        session: &str,
+        subject: &str,
+        working_directory: &str,
+        cancellation: CancellationToken,
+    ) -> Result<DeviceSelection, BrokerError> {
         validate_directory(working_directory)?;
-        let _selection = self.selection.lock().await;
+        let _selection = tokio::select! {
+            biased;
+            () = cancellation.cancelled() => return Err(BrokerError::Cancelled),
+            guard = self.selection.lock() => guard,
+        };
         let current = self.active_route(session, subject).await?;
         if !matches!(current.target, SelectionTarget::Device { .. }) {
             return Err(BrokerError::ActiveSelectionMissing);
         }
         let route = self
-            .prepare_device_route(session, subject, &current.device_id, working_directory)
+            .prepare_device_route(
+                session,
+                subject,
+                &current.device_id,
+                working_directory,
+                &cancellation,
+            )
             .await?;
-        self.activate_device_route(&route).await?;
+        self.activate_device_route(&route, cancellation).await?;
         Ok(device_selection(&route))
     }
 
@@ -64,8 +119,12 @@ impl BridgeBroker {
         subject: &str,
         device_id: &str,
         working_directory: &str,
+        cancellation: &CancellationToken,
     ) -> Result<SessionRoute, BrokerError> {
         let mut state = self.state.lock().await;
+        if cancellation.is_cancelled() {
+            return Err(BrokerError::Cancelled);
+        }
         if !state.devices.contains_key(device_id) {
             return Err(BrokerError::BridgeUnavailable);
         }
@@ -89,11 +148,15 @@ impl BridgeBroker {
                 working_directory: working_directory.to_owned(),
             },
         };
-        state.sessions.insert(session.to_owned(), route.clone());
+        state.replace_route(route.clone());
         Ok(route)
     }
 
-    async fn activate_device_route(&self, route: &SessionRoute) -> Result<(), BrokerError> {
+    async fn activate_device_route(
+        &self,
+        route: &SessionRoute,
+        cancellation: CancellationToken,
+    ) -> Result<(), BrokerError> {
         let SelectionTarget::Device { working_directory } = &route.target else {
             return Err(BrokerError::ActiveSelectionMissing);
         };
@@ -106,11 +169,14 @@ impl BridgeBroker {
             working_directory: working_directory.clone(),
             expires_at: route.expires_at,
         };
-        let result = self.dispatch_on_route(route, command).await;
+        let result = self
+            .dispatch_on_route_cancellable(route, command, cancellation)
+            .await
+            .and_then(require_session_result);
         if result.is_err() {
             self.remove_route_if_current(route).await;
         }
-        require_session_result(result?)
+        result
     }
 }
 

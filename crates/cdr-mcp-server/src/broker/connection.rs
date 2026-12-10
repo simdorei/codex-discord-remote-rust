@@ -70,7 +70,7 @@ impl BridgeBroker {
         state
             .projects
             .retain(|_, (_, value)| value.expires_at > now);
-        state.sessions.retain(|_, route| route.expires_at > now);
+        state.prune_expired_routes(now);
         state
             .dormant
             .retain(|_, value| value.resume_until > now && value.route.expires_at > now);
@@ -117,9 +117,7 @@ impl BridgeBroker {
                 || value.thread_id != project.thread_id
                 || scope == &project.project_scope
         });
-        state.sessions.retain(|_, route| {
-            route.device_id != identity.device_id || route.thread_id != project.thread_id
-        });
+        state.retire_device_thread(&identity.device_id, &project.thread_id);
         let dormant_key = (identity.device_id.clone(), project.thread_id.clone());
         if state.dormant.get(&dormant_key).is_some_and(|dormant| {
             dormant.project_scope != project.project_scope
@@ -136,18 +134,15 @@ impl BridgeBroker {
 
     pub async fn complete(&self, identity: &BridgeIdentity, result: BridgeResult) {
         let request_id = result_request_id(&result).to_owned();
-        let pending = {
-            let mut state = self.state.lock().await;
-            if require_connection(&state, identity).is_err() {
-                return;
-            }
-            let matches = state.pending.get(&request_id).is_some_and(|pending| {
-                pending.device_id == identity.device_id
-                    && pending.connection_id == identity.connection_id
-            });
-            matches.then(|| state.pending.remove(&request_id)).flatten()
-        };
-        if let Some(pending) = pending {
+        let mut state = self.state.lock().await;
+        if require_connection(&state, identity).is_err() {
+            return;
+        }
+        let matches = state.pending.get(&request_id).is_some_and(|pending| {
+            pending.device_id == identity.device_id
+                && pending.connection_id == identity.connection_id
+        });
+        if matches && let Some(pending) = state.pending.remove(&request_id) {
             let _ = pending.response.send(result);
         }
     }

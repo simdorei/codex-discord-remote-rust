@@ -36,3 +36,12 @@ impl BridgeBroker {
         }
     }
 }
+
+#[cfg(test)]
+mod boundary_tests;
+#[cfg(test)]
+mod cancellation_tests;
+#[cfg(test)]
+mod lifecycle_tests;
+#[cfg(test)]
+mod test_support;

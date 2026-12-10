@@ -40,6 +40,7 @@ impl GatewayConfig {
     }
 
     pub fn from_map(values: &HashMap<String, String>) -> Result<Self, GatewayConfigError> {
+        reject_unsupported_workspace_policy(values)?;
         let credentials = credentials(values)?;
         let public_base_url = required(values, "SIMDOREI_MCP_PUBLIC_BASE_URL")?
             .parse::<Url>()
@@ -111,6 +112,18 @@ impl GatewayConfig {
     pub fn configured_device_count(&self) -> usize {
         self.credentials.configured_count()
     }
+}
+
+fn reject_unsupported_workspace_policy(
+    values: &HashMap<String, String>,
+) -> Result<(), GatewayConfigError> {
+    if !value(values, "SIMDOREI_MCP_WORKSPACE_ACCESS").is_empty() {
+        return Err(invalid(
+            "SIMDOREI_MCP_WORKSPACE_ACCESS",
+            "restricted workspace access is unsupported by the Rust gateway",
+        ));
+    }
+    Ok(())
 }
 
 fn credentials(
