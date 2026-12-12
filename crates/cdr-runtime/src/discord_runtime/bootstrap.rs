@@ -16,13 +16,17 @@ use crate::app_backend::AppServerTurnBackend;
 use crate::archive_delete::ArchiveDeletePaths;
 use crate::bridge_state::BridgeState;
 use crate::config::RuntimeConfig;
-use crate::discord_dispatch::AutocompleteCatalog;
+use crate::discord_dispatch::{AutocompleteCatalog, SharedAutocompleteCatalog};
 use crate::pro_runtime::ProPromptRuntime;
 use crate::queue_recovery_transport::stabilize_after_queue_recovery;
 use crate::queue_runner::QueueCoordinator;
 use crate::restart_readiness::drain::AdmissionGate;
 use crate::runtime_paths::RuntimePaths;
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "executor bootstrap initializes resident state, recovery stabilization, and selection receipt atomically"
+)]
 pub(super) async fn build_executor(
     paths: &RuntimePaths,
     config: &RuntimeConfig,
@@ -30,11 +34,12 @@ pub(super) async fn build_executor(
     remote_status: RemoteAgentStatus,
     admission: AdmissionGate,
     codex_reload: Option<crate::action_executor::CodexReloadContext>,
-    autocomplete: Option<Arc<std::sync::RwLock<Arc<AutocompleteCatalog>>>>,
+    autocomplete: Option<SharedAutocompleteCatalog>,
 ) -> Result<
     (
         Arc<QueueCoordinator<AppServerTurnBackend>>,
         Arc<ActionExecutor<AppServerTurnBackend>>,
+        u64,
     ),
     DiscordRuntimeError,
 > {
@@ -85,11 +90,27 @@ pub(super) async fn build_executor(
         }
     };
     eprintln!("rust_queue_recovery: {recovery:?}");
+    let mut receipt_synced_generation = server.generation();
     if stabilize_after_queue_recovery(server.as_ref()).await? {
-        eprintln!(
-            "rust_queue_recovery_app_server_restarted generation={}",
-            server.generation()
-        );
+        let post_gen = server.generation();
+        eprintln!("rust_queue_recovery_app_server_restarted generation={post_gen}");
+        #[cfg(windows)]
+        {
+            let deadline = std::time::Instant::now() + cdr_app_server::APP_SERVER_STARTUP_TIMEOUT;
+            match crate::runtime_paths::receipt::write_best_effort(paths, server.as_ref(), deadline)
+                .await
+            {
+                Ok(()) => receipt_synced_generation = post_gen,
+                Err(error) => {
+                    eprintln!("rust_queue_recovery_receipt_refresh_failed: {error}");
+                    receipt_synced_generation = 0;
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            receipt_synced_generation = post_gen;
+        }
     }
     let pro = Arc::new(
         ProPromptRuntime::capture(
@@ -127,7 +148,7 @@ pub(super) async fn build_executor(
     if recovered_intakes != 0 {
         eprintln!("rust_prompt_intake_startup_recovered: {recovered_intakes}");
     }
-    Ok((queue, executor))
+    Ok((queue, executor, receipt_synced_generation))
 }
 
 fn reconcile_bridge_state(

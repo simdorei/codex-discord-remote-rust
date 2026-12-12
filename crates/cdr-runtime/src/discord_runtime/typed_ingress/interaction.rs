@@ -17,6 +17,7 @@ use super::super::DiscordRuntimeError;
 use super::TypedIngressContext;
 use crate::discord_dispatch::{
     AutocompleteCatalog, InboundInteractionWork, InteractionClaimCache, InteractionDispatcher,
+    SharedAutocompleteCatalog,
 };
 use crate::restart_readiness::drain::AdmissionGate;
 
@@ -35,7 +36,7 @@ type InteractionFuture =
 pub(in crate::discord_runtime) struct InteractionResources {
     policy: Arc<InteractionAccessPolicy>,
     work: mpsc::Sender<InboundInteractionWork>,
-    autocomplete: Arc<std::sync::RwLock<Arc<AutocompleteCatalog>>>,
+    autocomplete: SharedAutocompleteCatalog,
     claims: InteractionClaimCache,
     admission: AdmissionGate,
     ingress_db: PathBuf,
@@ -45,7 +46,7 @@ impl InteractionResources {
     pub(in crate::discord_runtime) fn new(
         policy: Arc<InteractionAccessPolicy>,
         work: mpsc::Sender<InboundInteractionWork>,
-        autocomplete: Arc<std::sync::RwLock<Arc<AutocompleteCatalog>>>,
+        autocomplete: SharedAutocompleteCatalog,
         admission: AdmissionGate,
         ingress_db: PathBuf,
     ) -> Self {
@@ -66,6 +67,7 @@ pub(super) struct DiscordInteractionHandler {
     qa_enabled: bool,
     resources: InteractionResources,
     settings_resolver: crate::settings_binding::SettingsTargetResolver,
+    generation_rx: watch::Receiver<u64>,
 }
 
 impl DiscordInteractionHandler {
@@ -75,6 +77,7 @@ impl DiscordInteractionHandler {
             qa_enabled: context.config.qa_commands,
             resources: context.interaction.clone(),
             settings_resolver: context.executor.settings_resolver(),
+            generation_rx: context.server.subscribe_generation(),
         }
     }
 }
@@ -100,11 +103,29 @@ impl InteractionHandler for DiscordInteractionHandler {
                 &mut policy,
                 &handler.resources.ingress_db,
             )?;
-            let autocomplete = handler
-                .resources
-                .autocomplete
-                .read()
-                .map_or_else(|_| Arc::new(AutocompleteCatalog::default()), |g| Arc::clone(&g));
+            let live_generation = *handler.generation_rx.borrow();
+            let autocomplete = if live_generation == 0 {
+                Arc::new(AutocompleteCatalog::default())
+            } else {
+                let candidate = handler.resources.autocomplete.read().map_or_else(
+                    |_| Arc::new(AutocompleteCatalog::default()),
+                    |g| {
+                        // M8: only expose cached catalog when live generation is positive and exact match.
+                        if g.generation == live_generation {
+                            Arc::clone(&g.catalog)
+                        } else {
+                            Arc::new(AutocompleteCatalog::default())
+                        }
+                    },
+                );
+                // Re-verify live generation after releasing read lock so a concurrent restart
+                // clearing generation to 0 cannot expose a stale catalog.
+                if *handler.generation_rx.borrow() == live_generation {
+                    candidate
+                } else {
+                    Arc::new(AutocompleteCatalog::default())
+                }
+            };
             let dispatcher = InteractionDispatcher::new(
                 api,
                 Arc::new(policy),

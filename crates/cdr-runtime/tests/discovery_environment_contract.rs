@@ -360,3 +360,416 @@ fn admin_discovery_still_rejects_missing_executable() {
         String::from_utf8_lossy(&output.stderr).contains("configured CODEX_EXE does not exist")
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_worker_discovers_and_stages_redirected_appdata_npm_bundle() {
+    let fixture = Fixture::new();
+    let redirected_appdata = fixture.root.path().join("redirected-roaming");
+    let target = if cfg!(target_arch = "aarch64") {
+        ("codex-win32-arm64", "aarch64-pc-windows-msvc")
+    } else {
+        ("codex-win32-x64", "x86_64-pc-windows-msvc")
+    };
+    let vendor = redirected_appdata
+        .join("npm/node_modules/@openai/codex/node_modules/@openai")
+        .join(target.0)
+        .join("vendor")
+        .join(target.1);
+    fs::create_dir_all(vendor.join("bin")).unwrap();
+    fs::create_dir_all(vendor.join("codex-resources")).unwrap();
+    fs::write(
+        vendor.join("codex-package.json"),
+        format!(
+            r#"{{"layoutVersion":1,"version":"0.177.3","target":"{}","variant":"codex","entrypoint":"bin/codex.exe","resourcesDir":"codex-resources"}}"#,
+            target.1
+        ),
+    )
+    .unwrap();
+    fs::copy(
+        env!("CARGO_BIN_EXE_cdr-offline-soak"),
+        vendor.join("bin/codex.exe"),
+    )
+    .unwrap();
+    fs::write(vendor.join("bin/codex-code-mode-host.exe"), b"host").unwrap();
+    fs::write(
+        vendor.join("codex-resources/codex-command-runner.exe"),
+        b"runner",
+    )
+    .unwrap();
+    fs::write(
+        vendor.join("codex-resources/codex-windows-sandbox-setup.exe"),
+        b"sandbox",
+    )
+    .unwrap();
+    let mut environment = fixture.environment();
+    environment.insert("PATH".into(), text(&fixture.root.path().join("empty-path")));
+    environment.insert("APPDATA".into(), text(&redirected_appdata));
+    environment.insert("CODEX_EXE".into(), String::new());
+    let output = fixture.admin(&environment);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let selected = String::from_utf8(output.stdout).unwrap();
+    let selected_path = Path::new(selected.trim());
+    assert!(
+        selected_path.starts_with(fixture.root.path().join(".cdr-codex-npm-cache")),
+        "expected staged npm cache path under root, got {}",
+        selected_path.display()
+    );
+    assert!(selected_path.is_file());
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_incomplete_npm_bundle_blocks_downgrade_without_probing() {
+    let fixture = Fixture::new();
+    let redirected_appdata = fixture.root.path().join("redirected-roaming");
+    let target = if cfg!(target_arch = "aarch64") {
+        ("codex-win32-arm64", "aarch64-pc-windows-msvc")
+    } else {
+        ("codex-win32-x64", "x86_64-pc-windows-msvc")
+    };
+    let vendor = redirected_appdata
+        .join("npm/node_modules/@openai/codex/node_modules/@openai")
+        .join(target.0)
+        .join("vendor")
+        .join(target.1);
+    fs::create_dir_all(vendor.join("bin")).unwrap();
+    fs::create_dir_all(vendor.join("codex-resources")).unwrap();
+    // Newer 0.199.0 npm install missing bin/codex.exe (NEW-M2) + older complete local install.
+    fs::write(
+        vendor.join("codex-package.json"),
+        format!(
+            r#"{{"layoutVersion":1,"version":"0.199.0","target":"{}","variant":"codex","entrypoint":"bin/codex.exe","resourcesDir":"codex-resources","pathDir":"codex-path"}}"#,
+            target.1
+        ),
+    )
+    .unwrap();
+    let mut environment = fixture.environment();
+    environment.insert("APPDATA".into(), text(&redirected_appdata));
+    environment.insert("CODEX_EXE".into(), String::new());
+    let output = fixture.admin(&environment);
+    assert!(
+        !output.status.success(),
+        "missing codex.exe in newer npm vendor dir must hold downgrade, got stdout={}",
+        String::from_utf8_lossy(&output.stdout)
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("automatic downgrade held"),
+        "expected downgrade hold, got: {stderr}"
+    );
+
+    // Now place codex.exe + host + resources, but omit declared `codex-path/rg.exe` (NEW-M3).
+    // Even with codex.exe present, probe must NOT run and downgrade must stay held.
+    fs::copy(
+        env!("CARGO_BIN_EXE_cdr-offline-soak"),
+        vendor.join("bin/codex.exe"),
+    )
+    .unwrap();
+    fs::write(vendor.join("bin/codex-code-mode-host.exe"), b"host").unwrap();
+    fs::write(
+        vendor.join("codex-resources/codex-command-runner.exe"),
+        b"runner",
+    )
+    .unwrap();
+    fs::write(
+        vendor.join("codex-resources/codex-windows-sandbox-setup.exe"),
+        b"sandbox",
+    )
+    .unwrap();
+    let output2 = fixture.admin(&environment);
+    assert!(
+        !output2.status.success(),
+        "declared pathDir missing rg.exe must fail closed and block downgrade"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "covers external junction escape, PATH duplicate, missing manifest, and untrusted pin in one fixture"
+)]
+fn windows_npm_external_junction_path_duplicate_and_missing_manifest_never_probe() {
+    let fixture = Fixture::new();
+    let redirected_appdata = fixture.root.path().join("redirected-roaming");
+    let target = if cfg!(target_arch = "aarch64") {
+        ("codex-win32-arm64", "aarch64-pc-windows-msvc")
+    } else {
+        ("codex-win32-x64", "x86_64-pc-windows-msvc")
+    };
+    let vendor = redirected_appdata
+        .join("npm/node_modules/@openai/codex/node_modules/@openai")
+        .join(target.0)
+        .join("vendor")
+        .join(target.1);
+    fs::create_dir_all(vendor.join("bin")).unwrap();
+    fs::create_dir_all(vendor.join("codex-resources")).unwrap();
+    // Non-PE payload guarantees any attempted `probe_version()` execution fails with OS error 193.
+    fs::write(
+        vendor.join("bin/codex.exe"),
+        b"NON_PE_CANARY_MUST_NEVER_BE_EXECUTED",
+    )
+    .unwrap();
+    fs::write(vendor.join("bin/codex-code-mode-host.exe"), b"host").unwrap();
+    fs::write(
+        vendor.join("codex-resources/codex-command-runner.exe"),
+        b"runner",
+    )
+    .unwrap();
+    fs::write(
+        vendor.join("codex-resources/codex-windows-sandbox-setup.exe"),
+        b"sandbox",
+    )
+    .unwrap();
+    fs::write(
+        vendor.join("codex-package.json"),
+        format!(
+            r#"{{"layoutVersion":1,"version":"0.199.0","target":"{}","variant":"codex","entrypoint":"bin/codex.exe","resourcesDir":"codex-resources","pathDir":"codex-path"}}"#,
+            target.1
+        ),
+    )
+    .unwrap();
+
+    // Case 1: `codex-path` is a directory junction escaping outside vendor root + PATH duplicates vendor\bin.
+    let outside = fixture.root.path().join("outside-helper");
+    fs::create_dir_all(&outside).unwrap();
+    fs::write(outside.join("rg.exe"), b"outside-rg").unwrap();
+    let link_path = vendor
+        .join("codex-path")
+        .to_string_lossy()
+        .replace('/', "\\");
+    let target_path = outside.to_string_lossy().replace('/', "\\");
+    let junction_status = Command::new("cmd")
+        .args(["/C", "mklink", "/J", &link_path, &target_path])
+        .status()
+        .expect("create directory junction");
+    assert!(junction_status.success(), "mklink /J failed");
+
+    let mut environment = fixture.environment();
+    environment.insert("APPDATA".into(), text(&redirected_appdata));
+    environment.insert(
+        "PATH".into(),
+        format!(
+            "{};{}",
+            text(&vendor.join("bin")),
+            environment.get("PATH").cloned().unwrap_or_default()
+        ),
+    );
+    environment.insert("CODEX_EXE".into(), String::new());
+
+    let out_junction = fixture.admin(&environment);
+    assert!(!out_junction.status.success());
+    let stderr_junction = String::from_utf8_lossy(&out_junction.stderr);
+    assert!(
+        stderr_junction.contains("escaped trusted vendor root")
+            && stderr_junction.contains("automatic downgrade held"),
+        "expected vendor escape rejection without probing, got: {stderr_junction}"
+    );
+    assert!(
+        !stderr_junction.contains("193") && !stderr_junction.contains("Win32"),
+        "canary non-PE binary must NEVER be probed: {stderr_junction}"
+    );
+
+    // Case 2: Remove manifest `codex-package.json` while PATH still contains vendor\bin.
+    fs::remove_file(vendor.join("codex-package.json")).unwrap();
+    let out_no_manifest = fixture.admin(&environment);
+    assert!(!out_no_manifest.status.success());
+    let stderr_no_manifest = String::from_utf8_lossy(&out_no_manifest.stderr);
+    assert!(
+        stderr_no_manifest.contains("automatic downgrade held"),
+        "missing manifest in PATH-duplicated npm vendor dir must hold downgrade without probing: {stderr_no_manifest}"
+    );
+    assert!(
+        !stderr_no_manifest.contains("193") && !stderr_no_manifest.contains("Win32"),
+        "canary non-PE binary must NEVER be probed when manifest is missing: {stderr_no_manifest}"
+    );
+
+    // Case 3 (H1): Explicit npm pin outside any trusted `/node_modules/@openai/` prefix MUST be
+    // rejected BEFORE probing (0 executions of the non-PE canary binary).
+    let untrusted_npm = fixture.root.path().join("arbitrary-dir/vendor-copy");
+    fs::create_dir_all(untrusted_npm.join("bin")).unwrap();
+    fs::create_dir_all(untrusted_npm.join("codex-resources")).unwrap();
+    fs::write(
+        untrusted_npm.join("bin/codex.exe"),
+        b"NON_PE_CANARY_MUST_NEVER_BE_EXECUTED",
+    )
+    .unwrap();
+    fs::write(untrusted_npm.join("bin/codex-code-mode-host.exe"), b"host").unwrap();
+    fs::write(
+        untrusted_npm.join("codex-resources/codex-command-runner.exe"),
+        b"runner",
+    )
+    .unwrap();
+    fs::write(
+        untrusted_npm.join("codex-resources/codex-windows-sandbox-setup.exe"),
+        b"sandbox",
+    )
+    .unwrap();
+    fs::write(
+        untrusted_npm.join("codex-package.json"),
+        format!(
+            r#"{{"layoutVersion":1,"version":"0.199.0","target":"{}","variant":"codex","entrypoint":"bin/codex.exe","resourcesDir":"codex-resources"}}"#,
+            target.1
+        ),
+    )
+    .unwrap();
+    let mut pin_env = fixture.environment();
+    pin_env.insert(
+        "CODEX_EXE".into(),
+        text(&untrusted_npm.join("bin/codex.exe")),
+    );
+    let out_untrusted_pin = fixture.admin(&pin_env);
+    assert!(!out_untrusted_pin.status.success());
+    let stderr_pin = String::from_utf8_lossy(&out_untrusted_pin.stderr);
+    assert!(
+        stderr_pin.contains("npm_bundle_outside_trusted_prefix"),
+        "untrusted explicit npm pin must fail trust check before probing, got: {stderr_pin}"
+    );
+    assert!(
+        !stderr_pin.contains("193") && !stderr_pin.contains("Win32"),
+        "untrusted explicit npm pin must NEVER be probed: {stderr_pin}"
+    );
+
+    // Case 4 (H1 / NEW-M3): Explicit pin inside `.cdr-codex-npm-cache` whose manifest was deleted
+    // MUST NEVER downgrade to generic executable probing (0 executions of non-PE canary!).
+    let cache_bundle = fixture
+        .root
+        .path()
+        .join(".cdr-codex-npm-cache/0.199.0-0123456789abcdef");
+    fs::create_dir_all(cache_bundle.join("bin")).unwrap();
+    fs::create_dir_all(cache_bundle.join("codex-resources")).unwrap();
+    fs::write(
+        cache_bundle.join("bin/codex.exe"),
+        b"NON_PE_CANARY_MUST_NEVER_BE_EXECUTED",
+    )
+    .unwrap();
+    fs::write(cache_bundle.join("bin/codex-code-mode-host.exe"), b"host").unwrap();
+    fs::write(
+        cache_bundle.join("codex-resources/codex-command-runner.exe"),
+        b"runner",
+    )
+    .unwrap();
+    fs::write(
+        cache_bundle.join("codex-resources/codex-windows-sandbox-setup.exe"),
+        b"sandbox",
+    )
+    .unwrap();
+    fs::write(
+        cache_bundle.join(".cdr-npm-cache-owner.json"),
+        r#"{"protocol":"cdr-npm-cache-v1","kind":"bundle","dir_name":"0.199.0-0123456789abcdef","cache_key":"0.199.0-0123456789abcdef"}"#,
+    )
+    .unwrap();
+    let mut cache_pin_env = fixture.environment();
+    cache_pin_env.insert(
+        "CODEX_EXE".into(),
+        text(&cache_bundle.join("bin/codex.exe")),
+    );
+    let out_cache_no_manifest = fixture.admin(&cache_pin_env);
+    assert!(!out_cache_no_manifest.status.success());
+    let stderr_cache_nm = String::from_utf8_lossy(&out_cache_no_manifest.stderr);
+    assert!(
+        !stderr_cache_nm.contains("193") && !stderr_cache_nm.contains("Win32"),
+        "pinned cache bundle missing manifest must NEVER be probed: {stderr_cache_nm}"
+    );
+
+    let mut auto_env = fixture.environment();
+    auto_env.insert("CODEX_EXE".into(), String::new());
+    auto_env.insert("PATH".into(), text(&cache_bundle.join("bin")));
+    let auto = fixture.admin(&auto_env);
+    let stderr = String::from_utf8_lossy(&auto.stderr);
+    assert!(!auto.status.success());
+    assert!(stderr.contains("codex-package.json"), "{stderr}");
+    assert!(
+        !stderr.contains("193") && !stderr.contains("Win32"),
+        "{stderr}"
+    );
+
+    // Case 5 (NEW-M3): Pinned cache bundle WITH valid manifest + marker BUT an unexpected extra
+    // helper file MUST be rejected BEFORE probing (0 executions of non-PE canary!).
+    fs::write(
+        cache_bundle.join("codex-package.json"),
+        format!(
+            r#"{{"layoutVersion":1,"version":"0.199.0","target":"{}","variant":"codex","entrypoint":"bin/codex.exe","resourcesDir":"codex-resources"}}"#,
+            target.1
+        ),
+    )
+    .unwrap();
+    fs::create_dir_all(cache_bundle.join("codex-path")).unwrap();
+    fs::write(cache_bundle.join("codex-path/extra.exe"), b"rogue").unwrap();
+    let out_cache_extra = fixture.admin(&cache_pin_env);
+    assert!(!out_cache_extra.status.success());
+    let stderr_cache_ex = String::from_utf8_lossy(&out_cache_extra.stderr);
+    assert!(
+        stderr_cache_ex.contains("unexpected files"),
+        "pinned cache bundle with extra helper must fail inventory check before probing, got: {stderr_cache_ex}"
+    );
+    assert!(
+        !stderr_cache_ex.contains("193") && !stderr_cache_ex.contains("Win32"),
+        "pinned cache bundle with extra helper must NEVER be probed: {stderr_cache_ex}"
+    );
+
+    // Case 6 (M2): Hardlink from local_app (lacking host!) to a healthy npm bundle MUST NOT
+    // shadow the npm candidate; npm candidate runs first, passes verification, and stages cleanly.
+    let m2_fixture = Fixture::new();
+    let m2_roaming = m2_fixture.root.path().join("m2-roaming");
+    let m2_local = m2_fixture.root.path().join("m2-local");
+    let m2_vendor = m2_roaming
+        .join("npm/node_modules/@openai/codex/node_modules/@openai")
+        .join(target.0)
+        .join("vendor")
+        .join(target.1);
+    fs::create_dir_all(m2_vendor.join("bin")).unwrap();
+    fs::create_dir_all(m2_vendor.join("codex-resources")).unwrap();
+    let m2_npm_exe = m2_vendor.join("bin/codex.exe");
+    fs::copy(env!("CARGO_BIN_EXE_cdr-offline-soak"), &m2_npm_exe).unwrap();
+    fs::write(m2_npm_exe.with_file_name("probe-version.txt"), "0.198.0").unwrap();
+    fs::write(m2_vendor.join("bin/codex-code-mode-host.exe"), b"host").unwrap();
+    fs::write(
+        m2_vendor.join("codex-resources/codex-command-runner.exe"),
+        b"runner",
+    )
+    .unwrap();
+    fs::write(
+        m2_vendor.join("codex-resources/codex-windows-sandbox-setup.exe"),
+        b"sandbox",
+    )
+    .unwrap();
+    fs::write(
+        m2_vendor.join("codex-package.json"),
+        format!(
+            r#"{{"layoutVersion":1,"version":"0.198.0","target":"{}","variant":"codex","entrypoint":"bin/codex.exe","resourcesDir":"codex-resources"}}"#,
+            target.1
+        ),
+    )
+    .unwrap();
+    let hardlink_dir = m2_local.join("OpenAI/Codex/bin/hardlinked");
+    fs::create_dir_all(&hardlink_dir).unwrap();
+    fs::hard_link(&m2_npm_exe, hardlink_dir.join("codex.exe")).unwrap();
+    let mut m2_env = m2_fixture.environment();
+    m2_env.insert("APPDATA".into(), text(&m2_roaming));
+    m2_env.insert("LOCALAPPDATA".into(), text(&m2_local));
+    m2_env.insert("CODEX_EXE".into(), String::new());
+    let m2_out = m2_fixture.admin(&m2_env);
+    assert!(
+        m2_out.status.success(),
+        "hardlinked local_app copy must not shadow healthy npm bundle: {}",
+        String::from_utf8_lossy(&m2_out.stderr)
+    );
+    let m2_selected = String::from_utf8(m2_out.stdout).unwrap();
+    let m2_selected_path = Path::new(m2_selected.trim());
+    assert!(
+        m2_selected_path.starts_with(m2_fixture.root.path().join(".cdr-codex-npm-cache")),
+        "expected staged npm cache path under root, got {}",
+        m2_selected_path.display()
+    );
+    assert!(
+        m2_selected.contains("0.198.0-"),
+        "expected staged 0.198.0 npm bundle, got {m2_selected}"
+    );
+    assert!(m2_selected_path.is_file());
+}

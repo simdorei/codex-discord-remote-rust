@@ -26,7 +26,8 @@ use tokio::sync::Mutex;
 use crate::prompt_preprocessor::{BoxPromptFuture, PromptPreprocessError, PromptPreprocessor};
 use capture::{CapturedPlugins, capture_plugins};
 use diagnostics::{
-    connection_failure, external_connection_failure, not_configured, public_error, restart_failure,
+    connection_failure, external_connection_failure, not_configured, public_error,
+    resident_generation_changed, restart_failure,
 };
 
 struct ResidentPluginBaseline {
@@ -367,27 +368,52 @@ impl ProPromptRuntime {
     }
 
     async fn preflight_once(&self) -> Result<(), ProError> {
-        let server_exe = self.server.current_executable();
-        let codex_exe = if server_exe == self.initial_server_exe {
-            self.codex_exe.clone()
-        } else {
-            server_exe
-        };
-        let current = capture_plugins(&codex_exe)
-            .await
-            .map_err(ProError::Preflight)?;
         let expected = expected_remote_plugin_version(&self.manifest)?;
-        let lifecycle = self.server.lifecycle_snapshot().await;
-        let resident = self
-            .resident_snapshot(lifecycle.generation, lifecycle.healthy, &current)
-            .await;
-        verify_runtime(
-            &current.inventory,
-            &expected,
-            &resident,
-            &current.fingerprint,
-        )?;
-        Ok(())
+        for attempt in 0..3 {
+            let (gen_before, server_exe, _leases) = self.server.executable_lease_snapshot();
+            let codex_exe = if server_exe == self.initial_server_exe {
+                self.codex_exe.clone()
+            } else {
+                server_exe
+            };
+            let current = match capture_plugins(&codex_exe).await {
+                Ok(captured) => captured,
+                Err(error) => {
+                    let live = self.server.lifecycle_snapshot().await;
+                    if live.generation != gen_before {
+                        if attempt < 2 {
+                            continue;
+                        }
+                        return Err(resident_generation_changed());
+                    }
+                    return Err(ProError::Preflight(error));
+                }
+            };
+            let lifecycle = self.server.lifecycle_snapshot().await;
+            if lifecycle.generation != gen_before {
+                if attempt < 2 {
+                    continue;
+                }
+                return Err(resident_generation_changed());
+            }
+            let Some(resident) = self
+                .resident_snapshot(lifecycle.generation, lifecycle.healthy, &current)
+                .await
+            else {
+                if attempt < 2 {
+                    continue;
+                }
+                return Err(resident_generation_changed());
+            };
+            verify_runtime(
+                &current.inventory,
+                &expected,
+                &resident,
+                &current.fingerprint,
+            )?;
+            return Ok(());
+        }
+        Err(resident_generation_changed())
     }
 
     async fn resident_snapshot(
@@ -395,19 +421,27 @@ impl ProPromptRuntime {
         generation: u64,
         healthy: bool,
         current: &CapturedPlugins,
-    ) -> ResidentSnapshot {
+    ) -> Option<ResidentSnapshot> {
         let mut baseline = self.baseline.lock().await;
-        if baseline.generation != generation {
+        // Re-check live generation under the baseline lock so a late request from an
+        // older generation can never roll baseline back after a newer generation committed (M6).
+        let live = self.server.lifecycle_snapshot().await;
+        if live.generation != generation {
+            return None;
+        }
+        if generation > baseline.generation {
             baseline.generation = generation;
             baseline.fingerprint = Ok(current.fingerprint.clone());
+        } else if generation < baseline.generation {
+            return None;
         }
-        ResidentSnapshot {
+        Some(ResidentSnapshot {
             generation,
-            healthy,
-            accepting: healthy,
+            healthy: live.healthy && healthy,
+            accepting: live.healthy && healthy,
             plugin_runtime_fingerprint: baseline.fingerprint.clone().ok(),
             plugin_runtime_error: baseline.fingerprint.clone().err(),
-        }
+        })
     }
 }
 

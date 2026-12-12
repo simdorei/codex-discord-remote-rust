@@ -1,207 +1,9 @@
 //! Independent best-effort live progress card worker for Discord-originated Codex turns.
 //! Subscribes to `ResidentAppServer` notifications without touching `completion_worker`,
 //! `delivery_outbox`, `commentary_outbox`, or `session_mirror`.
-use std::fmt::Write as _;
+mod card;
 
-const THOUGHT_TAIL: usize = 240;
-const SHOWN_TOOLS: usize = 6;
-const MAX_CARD: usize = 1800;
-
-fn format_elapsed(duration: Duration) -> String {
-    let secs = duration.as_secs();
-    if secs < 60 {
-        format!("{secs}s")
-    } else {
-        format!("{}m {:02}s", secs / 60, secs % 60)
-    }
-}
-
-fn tail(text: &str, max: usize) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    let count = flat.chars().count();
-    if count <= max {
-        return flat;
-    }
-    let kept: String = flat.chars().skip(count - max).collect();
-    format!("…{kept}")
-}
-
-fn head(text: &str, max: usize) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() <= max {
-        return flat;
-    }
-    let kept: String = flat.chars().take(max).collect();
-    format!("{kept}…")
-}
-
-struct Tool {
-    id: String,
-    name: String,
-    title: String,
-    status: String,
-    started: std::time::Instant,
-    finished: Option<Duration>,
-}
-
-struct Card {
-    subject: &'static str,
-    footer: &'static str,
-    started: std::time::Instant,
-    last_activity: std::time::Instant,
-    thought: String,
-    tools: Vec<Tool>,
-}
-
-impl Card {
-    fn with_chrome(subject: &'static str, footer: &'static str) -> Self {
-        let now = std::time::Instant::now();
-        Self {
-            subject,
-            footer,
-            started: now,
-            last_activity: now,
-            thought: String::new(),
-            tools: Vec::new(),
-        }
-    }
-
-    fn touch_activity(&mut self) {
-        self.last_activity = std::time::Instant::now();
-    }
-
-    fn append_thought(&mut self, chunk: &str) -> bool {
-        self.last_activity = std::time::Instant::now();
-        if chunk.is_empty() {
-            return false;
-        }
-        self.thought.push_str(chunk);
-        // Only the tail is ever shown; keep the buffer bounded.
-        if self.thought.len() > 8 * THOUGHT_TAIL * 4 {
-            let mut cut = self.thought.len() - 2 * THOUGHT_TAIL * 4;
-            while !self.thought.is_char_boundary(cut) {
-                cut += 1;
-            }
-            self.thought.drain(..cut);
-        }
-        true
-    }
-
-    fn upsert_tool(
-        &mut self,
-        id: &str,
-        name: Option<String>,
-        title: Option<String>,
-        status: Option<String>,
-        duration_override: Option<Duration>,
-    ) {
-        let now = std::time::Instant::now();
-        self.last_activity = now;
-        if let Some(tool) = self.tools.iter_mut().find(|t| t.id == id) {
-            for (slot, value) in [
-                (&mut tool.name, name),
-                (&mut tool.title, title),
-                (&mut tool.status, status),
-            ] {
-                if let Some(value) = value {
-                    *slot = value;
-                }
-            }
-            if matches!(tool.status.as_str(), "completed" | "failed") {
-                if let Some(duration) = duration_override {
-                    tool.finished = Some(duration);
-                } else if tool.finished.is_none() {
-                    tool.finished = Some(now.saturating_duration_since(tool.started));
-                }
-            }
-        } else {
-            let status = status.unwrap_or_else(|| "in_progress".into());
-            let finished = matches!(status.as_str(), "completed" | "failed")
-                .then(|| duration_override.unwrap_or(Duration::ZERO));
-            self.tools.push(Tool {
-                id: id.to_owned(),
-                name: name.unwrap_or_default(),
-                title: title.unwrap_or_default(),
-                status,
-                started: now,
-                finished,
-            });
-        }
-    }
-
-    fn tool_lines(&self, text: &mut String) {
-        let skip = self.tools.len().saturating_sub(SHOWN_TOOLS);
-        for tool in &self.tools[skip..] {
-            let icon = match tool.status.as_str() {
-                "completed" => "✅",
-                "failed" => "❌",
-                _ => "⏳",
-            };
-            let what = match (tool.name.is_empty(), tool.title.is_empty()) {
-                (false, false) => format!("{} · {}", tool.name, tool.title),
-                (false, true) => tool.name.clone(),
-                (true, false) => tool.title.clone(),
-                (true, true) => "도구".into(),
-            };
-            let elapsed = format_elapsed(tool.finished.unwrap_or_else(|| tool.started.elapsed()));
-            let _ = write!(
-                text,
-                "
-- {icon} {} ({elapsed})",
-                head(&what, 96)
-            );
-        }
-    }
-
-    fn fit(text: String) -> String {
-        if text.chars().count() <= MAX_CARD {
-            return text;
-        }
-        text.chars().take(MAX_CARD).collect()
-    }
-
-    fn running(&self) -> String {
-        let mut text = format!(
-            "🧠 {} 추론 및 작업 중… ({} · 활동 {} 전)",
-            self.subject,
-            format_elapsed(self.started.elapsed()),
-            format_elapsed(self.last_activity.elapsed()),
-        );
-        let thought = tail(&self.thought, THOUGHT_TAIL);
-        if thought.is_empty() {
-            text.push_str(
-                "
-💭 생각 중…",
-            );
-        } else {
-            let _ = write!(
-                text,
-                "
-💭 생각 중: {thought}"
-            );
-        }
-        if !self.tools.is_empty() {
-            text.push_str(
-                "
-🔧 도구 실행:",
-            );
-            self.tool_lines(&mut text);
-        }
-        text.push_str(self.footer);
-        Self::fit(text)
-    }
-
-    fn finished(&self, headline: &str) -> String {
-        let mut text = format!(
-            "{headline} ({} · 도구 {}회)",
-            format_elapsed(self.started.elapsed()),
-            self.tools.len()
-        );
-        self.tool_lines(&mut text);
-        Self::fit(text)
-    }
-}
-
+use card::{Card, redact_sensitive_text};
 use cdr_app_server::{
     Notification, ResidentAppServer, ResidentNotificationEvent, extract_thread_id, extract_turn_id,
     outcomes::{TurnStatus, parse_turn_completion},
@@ -213,7 +15,7 @@ use cdr_store::{
 use futures_util::FutureExt;
 use serde_json::Value;
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     future::Future,
     path::{Path, PathBuf},
     pin::Pin,
@@ -225,22 +27,30 @@ use tokio::{
     time::{Instant, MissedTickBehavior},
 };
 use twilight_http::{Client, error::ErrorType};
-use twilight_model::id::Id;
+use twilight_model::{channel::message::AllowedMentions, id::Id};
 
 const CODEX_FOOTER: &str = "\n(중단: !stop)";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(8);
+const SHUTDOWN_CLEANUP_TIMEOUT: Duration = Duration::from_secs(3);
 const OPEN_DELAY: Duration = Duration::from_millis(1500);
 const EDIT_INTERVAL: Duration = Duration::from_millis(1500);
 const TICK_INTERVAL: Duration = Duration::from_secs(7);
 const NEGATIVE_CACHE_TTL: Duration = Duration::from_secs(30);
 const PENDING_RETRY_TTL: Duration = Duration::from_millis(250);
+const STARTING_CONFIRM_RETRY: Duration = Duration::from_millis(250);
 const STALE_RECONCILE_AGE: Duration = Duration::from_mins(1);
 const MAX_TRACKED_TURNS: usize = 64;
 const MAX_IGNORED_TURNS: usize = 128;
+const MAX_CLEANUP_QUEUE: usize = 256;
+const MAX_CLEANUP_ATTEMPTS: u8 = 3;
+const CLEANUP_RETRY_DELAY: Duration = Duration::from_secs(2);
+const CLEANUP_CONCURRENCY: usize = 4;
+const CLEANUP_BATCH_BUDGET: Duration = Duration::from_millis(2500);
 const MAX_CREATE_FAILURES: u8 = 3;
+const MAX_CREATE_RETRY_WINDOW: Duration = Duration::from_mins(2);
 const MAX_EDIT_FAILURES: u8 = 5;
 const MAX_BURST_DRAIN: usize = 64;
-const MAX_RESTART_CLEANUP_EDITS: usize = 8;
+const MAX_CLEANUP_PER_BATCH: usize = 8;
 
 type CreateFuture<'a> = Pin<Box<dyn Future<Output = Option<u64>> + Send + 'a>>;
 type EditFuture<'a> = Pin<Box<dyn Future<Output = EditOutcome> + Send + 'a>>;
@@ -263,7 +73,7 @@ struct LifecycleState {
 }
 
 trait ProgressTransport: Send + Sync {
-    fn create<'a>(&'a self, channel: u64, text: &'a str) -> CreateFuture<'a>;
+    fn create<'a>(&'a self, channel: u64, key: &'a str, text: &'a str) -> CreateFuture<'a>;
     fn edit<'a>(&'a self, channel: u64, message: u64, text: &'a str) -> EditFuture<'a>;
 }
 
@@ -310,21 +120,33 @@ fn is_permanent_discord_error(error: &twilight_http::Error) -> bool {
 }
 
 impl ProgressTransport for DiscordProgressTransport {
-    fn create<'a>(&'a self, channel: u64, text: &'a str) -> CreateFuture<'a> {
+    fn create<'a>(&'a self, channel: u64, key: &'a str, text: &'a str) -> CreateFuture<'a> {
         Box::pin(async move {
             let channel = Id::new_checked(channel)?;
-            match tokio::time::timeout(HTTP_TIMEOUT, async {
-                let response = self
-                    .0
-                    .create_message(channel)
-                    .content(text)
-                    .await
-                    .map_err(|e| e.to_string())?;
-                response.model().await.map_err(|e| e.to_string())
-            })
+            // M10: apply Discord deterministic `enforce_nonce` to Codex progress card creation so
+            // retries after response timeouts never spawn duplicate orphan cards.
+            match tokio::time::timeout(
+                HTTP_TIMEOUT,
+                cdr_discord::idempotent_message::send_idempotent_message_receipt(
+                    &self.0,
+                    channel,
+                    text,
+                    "codex-card",
+                    key,
+                    0,
+                ),
+            )
             .await
             {
-                Ok(Ok(message)) => Some(message.id.get()),
+                Ok(Ok(message_id)) => match message_id.parse::<u64>() {
+                    Ok(id) => Some(id),
+                    Err(error) => {
+                        eprintln!(
+                            "codex_progress_create_invalid_id channel_id={channel} id={message_id} error={error}"
+                        );
+                        None
+                    }
+                },
                 Ok(Err(error)) => {
                     eprintln!("codex_progress_create_error channel_id={channel} error={error}");
                     None
@@ -344,7 +166,12 @@ impl ProgressTransport for DiscordProgressTransport {
             else {
                 return EditOutcome::Permanent;
             };
-            let request = self.0.update_message(channel, message).content(Some(text));
+            let no_mentions = AllowedMentions::default();
+            let request = self
+                .0
+                .update_message(channel, message)
+                .content(Some(text))
+                .allowed_mentions(Some(&no_mentions));
             match tokio::time::timeout(HTTP_TIMEOUT, request).await {
                 Ok(Ok(_)) => EditOutcome::Ok,
                 Ok(Err(error)) => {
@@ -374,16 +201,32 @@ struct TurnKey {
     turn_id: String,
 }
 
+impl TurnKey {
+    fn create_key(&self) -> String {
+        format!("codex-card:{}:{}", self.thread_id, self.turn_id)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TurnLookup {
-    Discord(u64),
+    ConfirmedDiscord(u64),
+    TentativeStarting(u64),
     PendingThreadActivity,
     Unmapped,
     Error,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LiveEditState {
+    Active,
+    Paused,
+    DisabledPermanent,
+}
+
 struct TrackedTurn {
     channel: u64,
+    generation: u64,
+    confirmed: bool,
     card: Card,
     message_id: Option<u64>,
     last_rendered: String,
@@ -391,15 +234,33 @@ struct TrackedTurn {
     open_at: Instant,
     last_flush: Option<Instant>,
     last_event: Instant,
+    create_started: Option<Instant>,
+    create_uncertain: bool,
     create_failures: u8,
     edit_failures: u8,
-    edit_disabled: bool,
+    edit_state: LiveEditState,
+}
+
+struct CleanupItem {
+    channel: u64,
+    message_id: u64,
+    text: String,
+    attempts: u8,
+    next_attempt: Instant,
 }
 
 impl TrackedTurn {
-    fn new(channel: u64, now: Instant, open_delay: Duration) -> Self {
+    fn new(
+        channel: u64,
+        generation: u64,
+        confirmed: bool,
+        now: Instant,
+        open_delay: Duration,
+    ) -> Self {
         Self {
             channel,
+            generation,
+            confirmed,
             card: new_codex_card(),
             message_id: None,
             last_rendered: String::new(),
@@ -407,23 +268,34 @@ impl TrackedTurn {
             open_at: now + open_delay,
             last_flush: None,
             last_event: now,
+            create_started: None,
+            create_uncertain: false,
             create_failures: 0,
             edit_failures: 0,
-            edit_disabled: false,
+            edit_state: LiveEditState::Active,
         }
     }
 
     fn next_flush(&self, edit_interval: Duration, tick_interval: Duration) -> Option<Instant> {
-        if self.edit_disabled {
+        if self.edit_state != LiveEditState::Active {
             return None;
         }
         if self.message_id.is_none() {
-            if self.create_failures >= MAX_CREATE_FAILURES {
+            if self.create_failures >= MAX_CREATE_FAILURES
+                || self
+                    .create_started
+                    .is_some_and(|started| started.elapsed() >= MAX_CREATE_RETRY_WINDOW)
+            {
                 return None;
             }
+            let retry_interval = if self.confirmed {
+                tick_interval
+            } else {
+                STARTING_CONFIRM_RETRY
+            };
             return Some(
                 self.last_flush
-                    .map_or(self.open_at, |last| last + tick_interval),
+                    .map_or(self.open_at, |last| last + retry_interval),
             );
         }
         if !self.dirty {
@@ -435,8 +307,46 @@ impl TrackedTurn {
         )
     }
 
-    fn can_edit_open_card(&self) -> Option<u64> {
-        (!self.edit_disabled).then_some(self.message_id).flatten()
+    fn can_live_edit_open_card(&self) -> Option<u64> {
+        (self.edit_state == LiveEditState::Active)
+            .then_some(self.message_id)
+            .flatten()
+    }
+
+    async fn terminal_message(
+        &self,
+        key: &TurnKey,
+        text: &str,
+        transport: &dyn ProgressTransport,
+        shutdown: &mut watch::Receiver<bool>,
+    ) -> Option<u64> {
+        if self.message_id.is_some() || !self.create_uncertain {
+            return self.can_finalize_open_card();
+        }
+        // The original POST may have been applied. Recover its ID once, with the
+        // original nonce, then PATCH even if Discord returned the old running card.
+        let remaining = MAX_CREATE_RETRY_WINDOW.checked_sub(self.create_started?.elapsed())?;
+        if remaining.is_zero() {
+            return None;
+        }
+        let nonce = key.create_key();
+        cancellable(
+            shutdown,
+            tokio::time::timeout(
+                remaining.min(HTTP_TIMEOUT),
+                transport.create(self.channel, &nonce, text),
+            ),
+        )
+        .await?
+        .ok()?
+    }
+
+    /// Even when repeated transient errors pause live progress updates, terminal
+    /// cleanup (completion/restart/eviction/shutdown) still attempts finalization (M17).
+    fn can_finalize_open_card(&self) -> Option<u64> {
+        (self.edit_state != LiveEditState::DisabledPermanent)
+            .then_some(self.message_id)
+            .flatten()
     }
 }
 
@@ -460,6 +370,10 @@ fn path_basename(raw: &str) -> Option<String> {
         .next()
         .filter(|segment| !segment.is_empty())
         .map(str::to_owned)
+}
+
+fn opt_redacted_str(value: &Value, key: &str) -> Option<String> {
+    opt_str(value, key).map(|raw| redact_sensitive_text(&raw))
 }
 
 fn file_change_summary(item: &Value) -> Option<String> {
@@ -488,6 +402,54 @@ fn tool_status(item: &Value, completed: bool, extra_failed: bool) -> &'static st
     } else {
         "completed"
     }
+}
+
+fn codex_tool_descriptor(item: &Value, item_type: &str) -> Option<(String, Option<String>, bool)> {
+    Some(match item_type {
+        "commandExecution" => (
+            "shell".to_owned(),
+            opt_redacted_str(item, "command"),
+            item.get("exitCode")
+                .and_then(Value::as_i64)
+                .is_some_and(|code| code != 0),
+        ),
+        "fileChange" => ("file_change".to_owned(), file_change_summary(item), false),
+        "mcpToolCall" => (
+            opt_str(item, "server").map_or_else(|| "mcp".into(), |s| format!("mcp:{s}")),
+            opt_str(item, "tool"),
+            item.get("error").is_some_and(|err| !err.is_null()),
+        ),
+        "dynamicToolCall" => (
+            opt_str(item, "tool").unwrap_or_else(|| "tool".into()),
+            opt_str(item, "namespace"),
+            item.get("success").and_then(Value::as_bool) == Some(false),
+        ),
+        "collabAgentToolCall" => (
+            opt_str(item, "tool").unwrap_or_else(|| "collab".into()),
+            opt_str(item, "model"),
+            false,
+        ),
+        "webSearch" => (
+            "web_search".to_owned(),
+            opt_redacted_str(item, "query"),
+            false,
+        ),
+        "imageView" => (
+            "image_view".to_owned(),
+            opt_str(item, "path").and_then(|path| path_basename(&path)),
+            false,
+        ),
+        "imageGeneration" => (
+            "image_gen".to_owned(),
+            opt_str(item, "savedPath")
+                .and_then(|path| path_basename(&path))
+                .or_else(|| opt_redacted_str(item, "revisedPrompt")),
+            item.get("failure").is_some_and(|err| !err.is_null()),
+        ),
+        "sleep" => ("sleep".to_owned(), None, false),
+        "contextCompaction" => ("compact".to_owned(), None, false),
+        _ => return None,
+    })
 }
 
 fn apply_codex_notification(card: &mut Card, method: &str, params: &Value) -> bool {
@@ -538,46 +500,8 @@ fn apply_codex_notification(card: &mut Card, method: &str, params: &Value) -> bo
                         .map(Duration::from_millis)
                 })
                 .flatten();
-            let (name, title, extra_failed) = match item_type {
-                "commandExecution" => (
-                    "shell".to_owned(),
-                    opt_str(item, "command"),
-                    item.get("exitCode")
-                        .and_then(Value::as_i64)
-                        .is_some_and(|code| code != 0),
-                ),
-                "fileChange" => ("file_change".to_owned(), file_change_summary(item), false),
-                "mcpToolCall" => (
-                    opt_str(item, "server").map_or_else(|| "mcp".into(), |s| format!("mcp:{s}")),
-                    opt_str(item, "tool"),
-                    item.get("error").is_some_and(|err| !err.is_null()),
-                ),
-                "dynamicToolCall" => (
-                    opt_str(item, "tool").unwrap_or_else(|| "tool".into()),
-                    opt_str(item, "namespace"),
-                    item.get("success").and_then(Value::as_bool) == Some(false),
-                ),
-                "collabAgentToolCall" => (
-                    opt_str(item, "tool").unwrap_or_else(|| "collab".into()),
-                    opt_str(item, "model"),
-                    false,
-                ),
-                "webSearch" => ("web_search".to_owned(), opt_str(item, "query"), false),
-                "imageView" => (
-                    "image_view".to_owned(),
-                    opt_str(item, "path").and_then(|path| path_basename(&path)),
-                    false,
-                ),
-                "imageGeneration" => (
-                    "image_gen".to_owned(),
-                    opt_str(item, "savedPath")
-                        .and_then(|path| path_basename(&path))
-                        .or_else(|| opt_str(item, "revisedPrompt")),
-                    item.get("failure").is_some_and(|err| !err.is_null()),
-                ),
-                "sleep" => ("sleep".to_owned(), None, false),
-                "contextCompaction" => ("compact".to_owned(), None, false),
-                _ => return false,
+            let Some((name, title, extra_failed)) = codex_tool_descriptor(item, item_type) else {
+                return false;
             };
             let status = tool_status(item, completed, extra_failed);
             card.upsert_tool(
@@ -603,15 +527,16 @@ fn generation_matches(job: &StoredQueueJob, generation: u64) -> bool {
         == expected
 }
 
-fn resolve_channel(
+fn resolve_channel_match(
     jobs: &[StoredQueueJob],
     thread_id: &str,
     turn_id: &str,
     generation: u64,
-) -> Option<u64> {
+) -> Option<(u64, bool)> {
     let channel_for =
         |job: &StoredQueueJob| u64::try_from(job.channel_id).ok().filter(|&id| id != 0);
-    jobs.iter()
+    if let Some(channel) = jobs
+        .iter()
         .find(|job| {
             job.target_thread_id == thread_id
                 && job.state == QueueJobState::Running
@@ -619,18 +544,32 @@ fn resolve_channel(
                 && job.turn_id.as_deref() == Some(turn_id)
                 && generation_matches(job, generation)
         })
-        .or_else(|| {
-            jobs.iter().find(|job| {
-                job.target_thread_id == thread_id
-                    && job.state == QueueJobState::Starting
-                    && !job.goal_waiting
-                    && job.turn_id.is_none()
-                    && job.last_error.is_empty()
-                    && !job.baseline_turn_ids.iter().any(|id| id == turn_id)
-                    && generation_matches(job, generation)
-            })
+        .and_then(channel_for)
+    {
+        return Some((channel, true));
+    }
+    jobs.iter()
+        .find(|job| {
+            job.target_thread_id == thread_id
+                && job.state == QueueJobState::Starting
+                && !job.goal_waiting
+                && job.turn_id.is_none()
+                && job.last_error.is_empty()
+                && !job.baseline_turn_ids.iter().any(|id| id == turn_id)
+                && generation_matches(job, generation)
         })
         .and_then(channel_for)
+        .map(|channel| (channel, false))
+}
+
+#[cfg(test)]
+fn resolve_channel(
+    jobs: &[StoredQueueJob],
+    thread_id: &str,
+    turn_id: &str,
+    generation: u64,
+) -> Option<u64> {
+    resolve_channel_match(jobs, thread_id, turn_id, generation).map(|(channel, _)| channel)
 }
 
 fn classify_lookup(
@@ -643,8 +582,10 @@ fn classify_lookup(
     if target_held {
         return TurnLookup::Unmapped;
     }
-    if let Some(channel) = resolve_channel(jobs, thread_id, turn_id, generation) {
-        return TurnLookup::Discord(channel);
+    match resolve_channel_match(jobs, thread_id, turn_id, generation) {
+        Some((channel, true)) => return TurnLookup::ConfirmedDiscord(channel),
+        Some((channel, false)) => return TurnLookup::TentativeStarting(channel),
+        None => {}
     }
     if jobs.iter().any(|job| {
         job.target_thread_id == thread_id
@@ -756,6 +697,78 @@ async fn lookup_turn_channel(
     }
 }
 
+struct CleanupBatchResults {
+    started: std::collections::HashSet<usize>,
+    completed: HashMap<usize, EditOutcome>,
+}
+
+async fn run_cleanup_chunks(
+    batch: &[CleanupItem],
+    transport: &dyn ProgressTransport,
+    deadline: Instant,
+    mut shutdown: Option<&mut watch::Receiver<bool>>,
+) -> CleanupBatchResults {
+    let started = Arc::new(std::sync::Mutex::new(
+        std::collections::HashSet::with_capacity(batch.len()),
+    ));
+    let completed = Arc::new(std::sync::Mutex::new(Vec::with_capacity(batch.len())));
+    let mut offset = 0usize;
+    for chunk in batch.chunks(CLEANUP_CONCURRENCY) {
+        let Some(remaining_budget) = deadline.checked_duration_since(Instant::now()) else {
+            break;
+        };
+        if remaining_budget.is_zero() || shutdown.as_ref().is_some_and(|rx| *rx.borrow()) {
+            break;
+        }
+        let futs: Vec<_> = chunk
+            .iter()
+            .enumerate()
+            .map(|(idx, item)| {
+                let channel = item.channel;
+                let message_id = item.message_id;
+                let text = item.text.as_str();
+                let started_inner = Arc::clone(&started);
+                let completed_inner = Arc::clone(&completed);
+                let item_index = offset + idx;
+                async move {
+                    if let Ok(mut guard) = started_inner.lock() {
+                        guard.insert(item_index);
+                    }
+                    let outcome = transport.edit(channel, message_id, text).await;
+                    if let Ok(mut guard) = completed_inner.lock() {
+                        guard.push((item_index, outcome));
+                    }
+                }
+            })
+            .collect();
+        let stop_loop = if let Some(rx) = shutdown.as_deref_mut() {
+            tokio::select! {
+                biased;
+                () = wait_shutdown(rx) => true,
+                result = tokio::time::timeout(remaining_budget, futures_util::future::join_all(futs)) => result.is_err(),
+            }
+        } else {
+            tokio::time::timeout(remaining_budget, futures_util::future::join_all(futs))
+                .await
+                .is_err()
+        };
+        offset += chunk.len();
+        if stop_loop {
+            break;
+        }
+    }
+    CleanupBatchResults {
+        started: started
+            .lock()
+            .map(|guard| guard.clone())
+            .unwrap_or_default(),
+        completed: completed
+            .lock()
+            .map(|guard| guard.iter().copied().collect())
+            .unwrap_or_default(),
+    }
+}
+
 struct WorkerState {
     db_path: PathBuf,
     open_delay: Duration,
@@ -766,6 +779,7 @@ struct WorkerState {
     reconcile_needed: bool,
     turns: HashMap<TurnKey, TrackedTurn>,
     ignored: HashMap<TurnKey, Instant>,
+    cleanup_queue: VecDeque<CleanupItem>,
 }
 
 impl WorkerState {
@@ -785,38 +799,223 @@ impl WorkerState {
             reconcile_needed: false,
             turns: HashMap::new(),
             ignored: HashMap::new(),
+            cleanup_queue: VecDeque::new(),
         }
     }
 
     fn next_flush_deadline(&self) -> Option<Instant> {
-        self.turns
+        let turn_due = self
+            .turns
             .values()
             .filter_map(|turn| turn.next_flush(self.edit_interval, self.tick_interval))
-            .min()
+            .min();
+        let cleanup_due = self
+            .cleanup_queue
+            .iter()
+            .map(|item| item.next_attempt)
+            .min();
+        match (turn_due, cleanup_due) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (Some(a), None) => Some(a),
+            (None, Some(b)) => Some(b),
+            (None, None) => None,
+        }
     }
 
-    async fn clear_for_restart(
+    fn enqueue_cleanup(&mut self, channel: u64, message_id: u64, text: String) {
+        if let Some(existing) = self
+            .cleanup_queue
+            .iter_mut()
+            .find(|item| item.channel == channel && item.message_id == message_id)
+        {
+            existing.text = text;
+            existing.next_attempt = Instant::now();
+            return;
+        }
+        if self.cleanup_queue.len() >= MAX_CLEANUP_QUEUE {
+            // Prefer evicting an already-retried item over a fresh unattempted card (M17).
+            if let Some(pos) = self.cleanup_queue.iter().position(|item| item.attempts > 0) {
+                if let Some(dropped) = self.cleanup_queue.remove(pos) {
+                    eprintln!(
+                        "codex_progress_cleanup_evicted channel={} message_id={} attempts={}",
+                        dropped.channel, dropped.message_id, dropped.attempts
+                    );
+                }
+            } else if let Some(dropped) = self.cleanup_queue.pop_front() {
+                eprintln!(
+                    "codex_progress_cleanup_evicted channel={} message_id={} attempts={}",
+                    dropped.channel, dropped.message_id, dropped.attempts
+                );
+            }
+        }
+        self.cleanup_queue.push_back(CleanupItem {
+            channel,
+            message_id,
+            text,
+            attempts: 0,
+            next_attempt: Instant::now(),
+        });
+    }
+
+    async fn drain_cleanup_batch(
         &mut self,
-        next_generation: u64,
         transport: &dyn ProgressTransport,
         shutdown: &mut watch::Receiver<bool>,
+        limit: usize,
     ) {
+        if *shutdown.borrow() || self.cleanup_queue.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let mut batch = Vec::new();
+        let mut deferred = VecDeque::new();
+        while let Some(item) = self.cleanup_queue.pop_front() {
+            if batch.len() < limit && item.next_attempt <= now {
+                batch.push(item);
+            } else {
+                deferred.push_back(item);
+            }
+        }
+        self.cleanup_queue = deferred;
+        if batch.is_empty() {
+            return;
+        }
+        // Run cleanup edits in bounded concurrent chunks under one total batch budget (M18).
+        let results = run_cleanup_chunks(
+            &batch,
+            transport,
+            Instant::now() + CLEANUP_BATCH_BUDGET,
+            Some(shutdown),
+        )
+        .await;
+        let shutting_down = *shutdown.borrow();
+        let mut unattempted = Vec::new();
+        for (idx, mut item) in batch.into_iter().enumerate() {
+            match results.completed.get(&idx).copied() {
+                Some(EditOutcome::Ok | EditOutcome::Permanent) => {}
+                Some(EditOutcome::Transient) => {
+                    if item.attempts + 1 < MAX_CLEANUP_ATTEMPTS {
+                        item.attempts += 1;
+                        item.next_attempt = Instant::now() + CLEANUP_RETRY_DELAY;
+                        self.cleanup_queue.push_back(item);
+                    } else {
+                        eprintln!(
+                            "codex_progress_cleanup_exhausted channel={} message_id={} attempts={}",
+                            item.channel,
+                            item.message_id,
+                            item.attempts + 1
+                        );
+                    }
+                }
+                None if !shutting_down && results.started.contains(&idx) => {
+                    // R3-M5 / M17: a started request that timed out counts as a transient attempt
+                    // and backs off to the tail so slow head cards never starve later cards.
+                    if item.attempts + 1 < MAX_CLEANUP_ATTEMPTS {
+                        item.attempts += 1;
+                        item.next_attempt = Instant::now() + CLEANUP_RETRY_DELAY;
+                        self.cleanup_queue.push_back(item);
+                    } else {
+                        eprintln!(
+                            "codex_progress_cleanup_timeout_exhausted channel={} message_id={} attempts={}",
+                            item.channel,
+                            item.message_id,
+                            item.attempts + 1
+                        );
+                    }
+                }
+                None => {
+                    // Truly unattempted (or interrupted by shutdown): preserve FIFO at head (M17).
+                    unattempted.push(item);
+                }
+            }
+        }
+        for item in unattempted.into_iter().rev() {
+            self.cleanup_queue.push_front(item);
+        }
+    }
+
+    async fn drain_cleanup_on_shutdown(&mut self, transport: &dyn ProgressTransport) {
+        let remaining = std::mem::take(&mut self.turns);
+        for (_, turn) in remaining {
+            if let Some(message_id) = turn.can_finalize_open_card() {
+                let text = turn.card.finished("⚠️ 봇 종료로 진행 표시 종료");
+                self.enqueue_cleanup(turn.channel, message_id, text);
+            }
+        }
+        let deadline = Instant::now() + SHUTDOWN_CLEANUP_TIMEOUT;
+        while !self.cleanup_queue.is_empty() && Instant::now() < deadline {
+            let batch: Vec<CleanupItem> = self
+                .cleanup_queue
+                .drain(..self.cleanup_queue.len().min(MAX_CLEANUP_PER_BATCH))
+                .collect();
+            let results = run_cleanup_chunks(&batch, transport, deadline, None).await;
+            let mut requeued = false;
+            let mut unattempted = Vec::new();
+            for (idx, mut item) in batch.into_iter().enumerate() {
+                match results.completed.get(&idx).copied() {
+                    Some(EditOutcome::Ok | EditOutcome::Permanent) => {}
+                    Some(EditOutcome::Transient) if item.attempts + 1 < MAX_CLEANUP_ATTEMPTS => {
+                        item.attempts += 1;
+                        self.cleanup_queue.push_back(item);
+                        requeued = true;
+                    }
+                    Some(EditOutcome::Transient) => {
+                        eprintln!(
+                            "codex_progress_shutdown_cleanup_failed channel={} message_id={}",
+                            item.channel, item.message_id
+                        );
+                    }
+                    None if results.started.contains(&idx) => {
+                        if item.attempts + 1 < MAX_CLEANUP_ATTEMPTS {
+                            item.attempts += 1;
+                            self.cleanup_queue.push_back(item);
+                            requeued = true;
+                        } else {
+                            eprintln!(
+                                "codex_progress_shutdown_cleanup_failed channel={} message_id={}",
+                                item.channel, item.message_id
+                            );
+                        }
+                    }
+                    None => unattempted.push(item),
+                }
+            }
+            for item in unattempted.into_iter().rev() {
+                self.cleanup_queue.push_front(item);
+            }
+            if Instant::now() >= deadline {
+                break;
+            }
+            if requeued {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        }
+        if !self.cleanup_queue.is_empty() {
+            let pending_ids: Vec<u64> = self
+                .cleanup_queue
+                .iter()
+                .map(|item| item.message_id)
+                .collect();
+            eprintln!(
+                "codex_progress_shutdown_cleanup_incomplete remaining={} message_ids={pending_ids:?}",
+                pending_ids.len()
+            );
+        }
+    }
+
+    fn clear_for_restart(&mut self, next_generation: u64) {
         let previous = std::mem::take(&mut self.turns);
         self.ignored.clear();
         self.reconcile_needed = false;
         self.active_generation = Some(next_generation);
-        // ponytail: cap restart cleanup edits so a slow Discord PATCH cannot starve new-gen drain.
-        for (_, turn) in previous.into_iter().take(MAX_RESTART_CLEANUP_EDITS) {
-            if let Some(message_id) = turn.can_edit_open_card() {
+        // Filter open cards first and preserve every open card in the bounded cleanup queue (M17).
+        // R3-L1: only enqueue here; the outer event loop drains cleanup at most once per iteration.
+        for (_, turn) in previous {
+            if let Some(message_id) = turn.can_finalize_open_card() {
                 let text = turn
                     .card
                     .finished("⚠️ Codex 연결 재시작으로 진행 표시 종료");
-                if cancellable(shutdown, transport.edit(turn.channel, message_id, &text))
-                    .await
-                    .is_none()
-                {
-                    return;
-                }
+                self.enqueue_cleanup(turn.channel, message_id, text);
             }
         }
     }
@@ -824,7 +1023,6 @@ impl WorkerState {
     async fn reconcile_lifecycle(
         &mut self,
         server: &dyn ServerProbe,
-        transport: &dyn ProgressTransport,
         shutdown: &mut watch::Receiver<bool>,
     ) -> bool {
         let Some(snapshot) = cancellable(shutdown, server.lifecycle_snapshot()).await else {
@@ -836,15 +1034,13 @@ impl WorkerState {
         let unavailable = !snapshot.healthy || snapshot.quarantined || snapshot.restart_pending;
         if generation_changed {
             self.suppressed_generation = unavailable.then_some(snapshot.generation);
-            self.clear_for_restart(snapshot.generation, transport, shutdown)
-                .await;
+            self.clear_for_restart(snapshot.generation);
             return false;
         }
         if unavailable {
             self.suppressed_generation = Some(snapshot.generation);
             if !self.turns.is_empty() {
-                self.clear_for_restart(snapshot.generation, transport, shutdown)
-                    .await;
+                self.clear_for_restart(snapshot.generation);
             }
             return false;
         }
@@ -865,14 +1061,14 @@ impl WorkerState {
     ) {
         match event {
             ResidentNotificationEvent::Gap { generation, .. } => {
-                self.check_generation(generation, transport, shutdown).await;
+                self.check_generation(generation);
                 self.reconcile_needed = true;
             }
             ResidentNotificationEvent::Notification {
                 generation,
                 notification,
             } => {
-                self.check_generation(generation, transport, shutdown).await;
+                self.check_generation(generation);
                 if *shutdown.borrow() {
                     return;
                 }
@@ -882,24 +1078,22 @@ impl WorkerState {
         }
     }
 
-    async fn check_generation(
-        &mut self,
-        generation: u64,
-        transport: &dyn ProgressTransport,
-        shutdown: &mut watch::Receiver<bool>,
-    ) {
+    fn check_generation(&mut self, generation: u64) {
         if self
             .active_generation
             .is_some_and(|prev| prev != generation)
         {
             self.suppressed_generation = None;
-            self.clear_for_restart(generation, transport, shutdown)
-                .await;
+            self.clear_for_restart(generation);
         } else {
             self.active_generation = Some(generation);
         }
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "notification dispatch keeps turn verification, buffering, and completion cleanup in one flow"
+    )]
     async fn handle_notification(
         &mut self,
         generation: u64,
@@ -912,12 +1106,20 @@ impl WorkerState {
                 return;
             };
             self.ignored.remove(&key);
-            if let Some(turn) = self.turns.remove(&key)
-                && let Some(message_id) = turn.can_edit_open_card()
-            {
+            if let Some(turn) = self.turns.remove(&key) {
                 let text = turn.card.finished(headline);
-                let _ =
-                    cancellable(shutdown, transport.edit(turn.channel, message_id, &text)).await;
+                let Some(message_id) = turn
+                    .terminal_message(&key, &text, transport, shutdown)
+                    .await
+                else {
+                    return;
+                };
+                match cancellable(shutdown, transport.edit(turn.channel, message_id, &text)).await {
+                    Some(EditOutcome::Ok | EditOutcome::Permanent) => {}
+                    Some(EditOutcome::Transient) | None => {
+                        self.enqueue_cleanup(turn.channel, message_id, text);
+                    }
+                }
             }
             return;
         }
@@ -965,11 +1167,18 @@ impl WorkerState {
             .await;
             let after_lookup = Instant::now();
             match lookup {
-                TurnLookup::Discord(channel) => {
+                TurnLookup::ConfirmedDiscord(channel) => {
                     self.ignored.remove(&key);
                     self.insert_turn(
                         key.clone(),
-                        TrackedTurn::new(channel, after_lookup, self.open_delay),
+                        TrackedTurn::new(channel, generation, true, after_lookup, self.open_delay),
+                    );
+                }
+                TurnLookup::TentativeStarting(channel) => {
+                    self.ignored.remove(&key);
+                    self.insert_turn(
+                        key.clone(),
+                        TrackedTurn::new(channel, generation, false, after_lookup, self.open_delay),
                     );
                 }
                 TurnLookup::Unmapped => {
@@ -1005,8 +1214,11 @@ impl WorkerState {
                 .iter()
                 .min_by_key(|(_, entry)| entry.last_event)
                 .map(|(k, _)| k.clone())
+            && let Some(evicted) = self.turns.remove(&oldest)
+            && let Some(message_id) = evicted.can_finalize_open_card()
         {
-            self.turns.remove(&oldest);
+            let text = evicted.card.finished("ℹ️ Codex 진행 카드 정리");
+            self.enqueue_cleanup(evicted.channel, message_id, text);
         }
         self.turns.insert(key, turn);
     }
@@ -1025,6 +1237,10 @@ impl WorkerState {
         self.ignored.insert(key, expires_at);
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "flush_due coordinates turn verification, card creation/update, and bounded cleanup retries"
+    )]
     async fn flush_due(
         &mut self,
         transport: &dyn ProgressTransport,
@@ -1047,12 +1263,48 @@ impl WorkerState {
             let Some(turn) = self.turns.get(&key) else {
                 continue;
             };
-            if turn.edit_disabled {
+            if turn.edit_state != LiveEditState::Active {
                 continue;
             }
+            let message_id = turn.message_id;
+            if message_id.is_none() && !turn.confirmed {
+                let generation = turn.generation;
+                match lookup_turn_channel(
+                    &self.db_path,
+                    &key.thread_id,
+                    &key.turn_id,
+                    generation,
+                    shutdown,
+                )
+                .await
+                {
+                    TurnLookup::ConfirmedDiscord(confirmed_channel) => {
+                        if let Some(entry) = self.turns.get_mut(&key) {
+                            entry.confirmed = true;
+                            entry.channel = confirmed_channel;
+                        }
+                    }
+                    TurnLookup::TentativeStarting(_)
+                    | TurnLookup::PendingThreadActivity
+                    | TurnLookup::Error => {
+                        if let Some(entry) = self.turns.get_mut(&key) {
+                            entry.last_flush = Some(Instant::now());
+                        }
+                        continue;
+                    }
+                    TurnLookup::Unmapped => {
+                        self.turns.remove(&key);
+                        let now = Instant::now();
+                        self.record_ignored(key, now, now + NEGATIVE_CACHE_TTL);
+                        continue;
+                    }
+                }
+            }
+            let Some(turn) = self.turns.get(&key) else {
+                continue;
+            };
             let text = turn.card.running();
             let channel = turn.channel;
-            let message_id = turn.message_id;
             if message_id.is_some() && text == turn.last_rendered {
                 if let Some(entry) = self.turns.get_mut(&key) {
                     entry.dirty = false;
@@ -1061,13 +1313,26 @@ impl WorkerState {
             }
             match message_id {
                 None => {
+                    let now = Instant::now();
+                    if let Some(entry) = self.turns.get_mut(&key) {
+                        if let Some(started) = entry.create_started {
+                            if now.saturating_duration_since(started) >= MAX_CREATE_RETRY_WINDOW {
+                                entry.create_failures = MAX_CREATE_FAILURES;
+                                continue;
+                            }
+                        } else {
+                            entry.create_started = Some(now);
+                        }
+                    }
+                    let create_key = key.create_key();
                     let Some(created) =
-                        cancellable(shutdown, transport.create(channel, &text)).await
+                        cancellable(shutdown, transport.create(channel, &create_key, &text)).await
                     else {
                         return;
                     };
                     if let Some(entry) = self.turns.get_mut(&key) {
                         entry.last_flush = Some(Instant::now());
+                        entry.create_uncertain = created.is_none();
                         if let Some(id) = created {
                             entry.message_id = Some(id);
                             entry.last_rendered = text;
@@ -1095,17 +1360,65 @@ impl WorkerState {
                             EditOutcome::Transient => {
                                 entry.edit_failures = entry.edit_failures.saturating_add(1);
                                 if entry.edit_failures >= MAX_EDIT_FAILURES {
-                                    entry.edit_disabled = true;
+                                    entry.edit_state = LiveEditState::Paused;
                                 }
                             }
                             EditOutcome::Permanent => {
-                                entry.edit_disabled = true;
+                                entry.edit_state = LiveEditState::DisabledPermanent;
                             }
                         }
                     }
                 }
             }
         }
+        self.drain_cleanup_batch(transport, shutdown, MAX_CLEANUP_PER_BATCH)
+            .await;
+    }
+
+    async fn reconcile_turns_if_needed(
+        &mut self,
+        server: &dyn ServerProbe,
+        transport: &dyn ProgressTransport,
+        shutdown: &mut watch::Receiver<bool>,
+    ) {
+        if self.turns.is_empty() {
+            self.reconcile_needed = false;
+            return;
+        }
+        let now = Instant::now();
+        let has_stale = self
+            .turns
+            .values()
+            .any(|turn| now.saturating_duration_since(turn.last_event) >= STALE_RECONCILE_AGE);
+        if !self.reconcile_needed && !has_stale {
+            return;
+        }
+        let keys: Vec<TurnKey> = self.turns.keys().cloned().collect();
+        let mut finished_keys: Vec<(TurnKey, &'static str)> = Vec::new();
+        for key in keys {
+            let Some(probe) = cancellable(shutdown, server.active_turn_id(&key.thread_id)).await
+            else {
+                return;
+            };
+            match probe {
+                Ok(active) if active.as_deref() == Some(key.turn_id.as_str()) => {}
+                Ok(_) => finished_keys.push((key, "ℹ️ Codex 작업 종료 (상태 동기화)")),
+                Err(()) => finished_keys.push((key, "⚠️ Codex 연결 재시작으로 진행 표시 종료")),
+            }
+        }
+        // M18 / R3-L1: reconcile only enqueues finalized turns; outer loop drains cleanup ONCE.
+        for (key, headline) in finished_keys {
+            if let Some(turn) = self.turns.remove(&key) {
+                let text = turn.card.finished(headline);
+                if let Some(message_id) = turn
+                    .terminal_message(&key, &text, transport, shutdown)
+                    .await
+                {
+                    self.enqueue_cleanup(turn.channel, message_id, text);
+                }
+            }
+        }
+        self.reconcile_needed = false;
     }
 
     async fn handle_tick(
@@ -1115,48 +1428,19 @@ impl WorkerState {
         shutdown: &mut watch::Receiver<bool>,
     ) {
         if self.turns.is_empty() {
+            self.drain_cleanup_batch(transport, shutdown, MAX_CLEANUP_PER_BATCH)
+                .await;
             return;
         }
-        if !self.reconcile_lifecycle(server, transport, shutdown).await {
+        if !self.reconcile_lifecycle(server, shutdown).await {
+            self.drain_cleanup_batch(transport, shutdown, MAX_CLEANUP_PER_BATCH)
+                .await;
             return;
         }
-        let now = Instant::now();
-        let has_stale = self
-            .turns
-            .values()
-            .any(|turn| now.saturating_duration_since(turn.last_event) >= STALE_RECONCILE_AGE);
-        if self.reconcile_needed || has_stale {
-            let keys: Vec<TurnKey> = self.turns.keys().cloned().collect();
-            let mut finished_keys: Vec<(TurnKey, &'static str)> = Vec::new();
-            for key in keys {
-                let Some(probe) =
-                    cancellable(shutdown, server.active_turn_id(&key.thread_id)).await
-                else {
-                    return;
-                };
-                match probe {
-                    Ok(active) if active.as_deref() == Some(key.turn_id.as_str()) => {}
-                    Ok(_) => finished_keys.push((key, "ℹ️ Codex 작업 종료 (상태 동기화)")),
-                    Err(()) => finished_keys.push((key, "⚠️ Codex 연결 재시작으로 진행 표시 종료")),
-                }
-            }
-            for (key, headline) in finished_keys {
-                if let Some(turn) = self.turns.remove(&key)
-                    && let Some(message_id) = turn.can_edit_open_card()
-                {
-                    let text = turn.card.finished(headline);
-                    if cancellable(shutdown, transport.edit(turn.channel, message_id, &text))
-                        .await
-                        .is_none()
-                    {
-                        return;
-                    }
-                }
-            }
-            self.reconcile_needed = false;
-        }
+        self.reconcile_turns_if_needed(server, transport, shutdown)
+            .await;
         for turn in self.turns.values_mut() {
-            if turn.can_edit_open_card().is_some() {
+            if turn.can_live_edit_open_card().is_some() {
                 turn.dirty = true;
             }
         }
@@ -1217,16 +1501,23 @@ async fn run_with_transport(
 
     loop {
         if *shutdown.borrow() {
+            state.drain_cleanup_on_shutdown(transport).await;
             return;
         }
         let next_flush = state.next_flush_deadline();
         tokio::select! {
             biased;
-            () = wait_shutdown(&mut shutdown) => return,
+            () = wait_shutdown(&mut shutdown) => {
+                state.drain_cleanup_on_shutdown(transport).await;
+                return;
+            }
             changed = lifecycle.changed(), if lifecycle_open => {
                 match changed {
                     Ok(()) => {
-                        let _ = state.reconcile_lifecycle(server, transport, &mut shutdown).await;
+                        let _ = state.reconcile_lifecycle(server, &mut shutdown).await;
+                        state
+                            .drain_cleanup_batch(transport, &mut shutdown, MAX_CLEANUP_PER_BATCH)
+                            .await;
                     }
                     Err(_) => lifecycle_open = false,
                 }
@@ -1237,6 +1528,7 @@ async fn run_with_transport(
                         state.handle_event(event, transport, &mut shutdown).await;
                         for _ in 0..MAX_BURST_DRAIN {
                             if *shutdown.borrow() {
+                                state.drain_cleanup_on_shutdown(transport).await;
                                 return;
                             }
                             match receiver.try_recv() {
@@ -1245,15 +1537,28 @@ async fn run_with_transport(
                                     state.reconcile_needed = true;
                                 }
                                 Err(broadcast::error::TryRecvError::Empty) => break,
-                                Err(broadcast::error::TryRecvError::Closed) => return,
+                                Err(broadcast::error::TryRecvError::Closed) => {
+                                    state.drain_cleanup_on_shutdown(transport).await;
+                                    return;
+                                }
                             }
+                        }
+                        if state.reconcile_needed {
+                            state.reconcile_turns_if_needed(server, transport, &mut shutdown).await;
                         }
                         state.flush_due(transport, &mut shutdown).await;
                     }
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         state.reconcile_needed = true;
+                        state.reconcile_turns_if_needed(server, transport, &mut shutdown).await;
+                        state
+                            .drain_cleanup_batch(transport, &mut shutdown, MAX_CLEANUP_PER_BATCH)
+                            .await;
                     }
-                    Err(broadcast::error::RecvError::Closed) => return,
+                    Err(broadcast::error::RecvError::Closed) => {
+                        state.drain_cleanup_on_shutdown(transport).await;
+                        return;
+                    }
                 }
             }
             () = tokio::time::sleep_until(next_flush.unwrap_or_else(Instant::now)), if next_flush.is_some() => {
@@ -1299,6 +1604,7 @@ mod tests {
         fail_create: AtomicBool,
         edit_outcome: Mutex<EditOutcome>,
         failed_creates: AtomicU64,
+        create_keys: Mutex<Vec<(u64, String)>>,
         ops: Mutex<Vec<Op>>,
         changed: tokio::sync::Notify,
     }
@@ -1310,6 +1616,7 @@ mod tests {
                 fail_create: AtomicBool::new(false),
                 edit_outcome: Mutex::new(EditOutcome::Ok),
                 failed_creates: AtomicU64::new(0),
+                create_keys: Mutex::new(Vec::new()),
                 ops: Mutex::new(Vec::new()),
                 changed: tokio::sync::Notify::new(),
             }
@@ -1356,9 +1663,56 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn immediate_completion_recovers_uncertain_create_with_same_nonce() {
+        let transport = FakeTransport::new();
+        let (_tx, mut shutdown) = watch::channel(false);
+        let key = TurnKey {
+            thread_id: "thread".into(),
+            turn_id: "turn".into(),
+        };
+        let mut state = WorkerState::new(
+            PathBuf::new(),
+            Duration::ZERO,
+            Duration::ZERO,
+            Duration::from_mins(1),
+        );
+        state.insert_turn(
+            key,
+            TrackedTurn::new(42, 1, true, Instant::now(), Duration::ZERO),
+        );
+        transport.fail_create.store(true, Ordering::SeqCst);
+        state.flush_due(&transport, &mut shutdown).await;
+        assert_eq!(transport.failed_creates.load(Ordering::SeqCst), 1);
+        transport.fail_create.store(false, Ordering::SeqCst);
+        state
+            .handle_notification(
+                1,
+                Notification {
+                    method: "turn/completed".into(),
+                    params: json!({"threadId":"thread","turn":{"id":"turn","status":"completed"}}),
+                },
+                &transport,
+                &mut shutdown,
+            )
+            .await;
+        assert!(state.turns.is_empty());
+        assert_eq!(
+            *transport.create_keys.lock().unwrap(),
+            vec![(42, "codex-card:thread:turn".to_owned()); 2]
+        );
+        assert!(matches!(transport.ops().as_slice(), [
+            Op::Create { message, .. }, Op::Edit {message: id, text, ..}
+        ] if message == id && text.contains("✅ Codex 작업 완료")));
+    }
+
     impl ProgressTransport for FakeTransport {
-        fn create<'a>(&'a self, channel: u64, text: &'a str) -> CreateFuture<'a> {
+        fn create<'a>(&'a self, channel: u64, key: &'a str, text: &'a str) -> CreateFuture<'a> {
             Box::pin(async move {
+                self.create_keys
+                    .lock()
+                    .unwrap()
+                    .push((channel, key.to_owned()));
                 if self.fail_create.load(Ordering::SeqCst) {
                     self.failed_creates.fetch_add(1, Ordering::SeqCst);
                     self.changed.notify_waiters();
@@ -1825,6 +2179,7 @@ mod tests {
         let handle = tokio::spawn({
             let server = Arc::clone(&server);
             let transport = Arc::clone(&transport);
+            let db = db.clone();
             async move {
                 run_with_transport(
                     rx,
@@ -1888,6 +2243,7 @@ mod tests {
         let handle = tokio::spawn({
             let server = Arc::clone(&server);
             let transport = Arc::clone(&transport);
+            let db = db.clone();
             async move {
                 run_with_transport(
                     rx,
@@ -2167,6 +2523,26 @@ mod tests {
         ))
         .unwrap();
         transport.wait_failed_create().await;
+        // M10: retry after create failure MUST reuse the exact same deterministic nonce key!
+        transport.fail_create.store(false, Ordering::SeqCst);
+        let _ = transport
+            .wait_for(|ops| {
+                ops.iter()
+                    .any(|op| matches!(op, Op::Create { channel: 7002, .. }))
+            })
+            .await;
+        let gen2_keys: Vec<String> = transport
+            .create_keys
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(ch, _)| *ch == 7002)
+            .map(|(_, k)| k.clone())
+            .collect();
+        assert!(
+            gen2_keys.len() >= 2 && gen2_keys.iter().all(|k| k == "codex-card:th-gen2:t-gen2"),
+            "create retries must reuse deterministic nonce key: {gen2_keys:?}"
+        );
 
         assert!(!handle.is_finished());
         let _ = shutdown_tx.send(true);
@@ -2195,6 +2571,7 @@ mod tests {
         let handle = tokio::spawn({
             let server = Arc::clone(&server);
             let transport = Arc::clone(&transport);
+            let db = db.clone();
             async move {
                 run_with_transport(
                     rx,
@@ -2223,13 +2600,31 @@ mod tests {
             json!({"threadId": "th-fast", "turn": {"id": "t-fast", "status": "completed"}}),
         ))
         .unwrap();
-        // Quiet Starting turn waits open_delay and opens default thinking card on channel 8001.
+        // Quiet Starting turn buffers events without posting until Running confirms exact turn_id (H4).
+        tx.send(notif(
+            1,
+            "turn/started",
+            json!({"threadId": "th-start", "turn": {"id": "t-foreign"}}),
+        ))
+        .unwrap();
+        tx.send(notif(
+            1,
+            "item/reasoning/summaryTextDelta",
+            json!({"threadId": "th-start", "turnId": "t-foreign", "delta": "foreign secret"}),
+        ))
+        .unwrap();
         tx.send(notif(
             1,
             "turn/started",
             json!({"threadId": "th-start", "turn": {"id": "t-early"}}),
         ))
         .unwrap();
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(
+            transport.ops().is_empty(),
+            "unconfirmed Starting turns must not post to Discord before Running.turn_id is confirmed"
+        );
+        mark_running(&db, "j-start", "t-early", 1).unwrap();
         let ops = transport
             .wait_for(|ops| {
                 ops.iter().any(|op| {
@@ -2240,14 +2635,36 @@ mod tests {
 
         assert!(
             ops.iter()
-                .all(|op| matches!(op, Op::Create { channel: 8001, .. })),
-            "fast turn must not create a card: {ops:?}"
+                .all(|op| matches!(op, Op::Create { channel: 8001, text, .. } if !text.contains("foreign secret"))),
+            "fast or foreign turn must not create a card: {ops:?}"
         );
         let _ = shutdown_tx.send(true);
         tokio::time::timeout(Duration::from_secs(2), handle)
             .await
             .unwrap()
             .unwrap();
+        // Shutdown must close any open progress card cleanly (M17).
+        assert!(
+            transport.ops().iter().any(
+                |op| matches!(op, Op::Edit { channel: 8001, text, .. } if text.contains("종료"))
+            ),
+            "open card must be finalized on graceful shutdown"
+        );
+    }
+
+    #[test]
+    fn redact_sensitive_text_keeps_command_ux_while_masking_secrets() {
+        let cmd = "curl -H Bearer eyJhbGciOiJIUzI1NiJ9 --token abc123 https://user:pass@api.example.com/v1 API_KEY=secret999 sk-1234567890abcdef";
+        let redacted = redact_sensitive_text(cmd);
+        assert!(redacted.contains("curl -H Bearer [REDACTED]"));
+        assert!(redacted.contains("--token [REDACTED]"));
+        assert!(redacted.contains("https://[REDACTED]@api.example.com/v1"));
+        assert!(redacted.contains("API_KEY=[REDACTED]"));
+        assert!(!redacted.contains("eyJhbGciOiJIUzI1NiJ9"));
+        assert!(!redacted.contains("abc123"));
+        assert!(!redacted.contains("user:pass"));
+        assert!(!redacted.contains("secret999"));
+        assert!(!redacted.contains("sk-1234567890abcdef"));
     }
 
     #[tokio::test]
@@ -2266,6 +2683,7 @@ mod tests {
         let handle = tokio::spawn({
             let server = Arc::clone(&server);
             let transport = Arc::clone(&transport);
+            let db = db.clone();
             async move {
                 run_with_transport(
                     rx,
@@ -2334,35 +2752,84 @@ mod tests {
     }
 
     #[test]
-    fn card_formatting_bounds_long_thoughts_and_many_tools() {
-        assert_eq!(format_elapsed(Duration::from_secs(0)), "0s");
-        assert_eq!(format_elapsed(Duration::from_secs(59)), "59s");
-        assert_eq!(format_elapsed(Duration::from_secs(125)), "2m 05s");
+    fn redact_sensitive_text_covers_headers_quotes_urls_json_and_split_tokens() {
+        let header_cmd = r#"curl -H "Authorization: Bearer super-secret-jwt" -H "X-Api-Key: k999" "https://alice:p@ssword@api.example.com/v1""#;
+        let redacted = redact_sensitive_text(header_cmd);
+        assert!(redacted.contains("curl"), "{redacted}");
+        assert!(redacted.contains("api.example.com/v1"), "{redacted}");
+        assert!(!redacted.contains("super-secret-jwt"), "{redacted}");
+        assert!(!redacted.contains("k999"), "{redacted}");
+        assert!(!redacted.contains("p@ssword"), "{redacted}");
 
-        let mut card = new_codex_card();
-        for _ in 0..40 {
-            let _ = card.append_thought("가나다라마바사아자차카타파하 ".repeat(10).as_str());
+        let quoted =
+            r#"tool --password "multi word secret" --api_key="a=b c" {"token": "tok-value"}"#;
+        let redacted_q = redact_sensitive_text(quoted);
+        assert!(redacted_q.contains("tool"), "{redacted_q}");
+        assert!(!redacted_q.contains("multi word secret"), "{redacted_q}");
+        assert!(!redacted_q.contains("a=b c"), "{redacted_q}");
+        assert!(!redacted_q.contains("tok-value"), "{redacted_q}");
+    }
+
+    #[tokio::test]
+    async fn slow_head_cleanup_items_back_off_and_do_not_starve_later_cards() {
+        struct SlowHeadTransport {
+            edited: std::sync::Mutex<Vec<u64>>,
         }
-        for i in 0..12 {
-            card.upsert_tool(
-                &format!("t-{i}"),
-                Some("shell".into()),
-                Some("x".repeat(200)),
-                Some("completed".into()),
-                Some(Duration::from_secs(i)),
-            );
+        impl ProgressTransport for SlowHeadTransport {
+            fn create<'a>(
+                &'a self,
+                _channel: u64,
+                _key: &'a str,
+                _text: &'a str,
+            ) -> Pin<Box<dyn Future<Output = Option<u64>> + Send + 'a>> {
+                Box::pin(async { Some(1) })
+            }
+            fn edit<'a>(
+                &'a self,
+                _channel: u64,
+                message_id: u64,
+                _text: &'a str,
+            ) -> Pin<Box<dyn Future<Output = EditOutcome> + Send + 'a>> {
+                Box::pin(async move {
+                    if message_id <= 4 {
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                        return EditOutcome::Transient;
+                    }
+                    self.edited.lock().unwrap().push(message_id);
+                    EditOutcome::Ok
+                })
+            }
         }
-        let rendered = card.running();
-        assert!(rendered.chars().count() <= MAX_CARD);
-        assert!(rendered.contains("…"));
-        assert_eq!(
-            rendered
-                .matches(
-                    "
-- ✅ "
-                )
-                .count(),
-            SHOWN_TOOLS
+        let transport = SlowHeadTransport {
+            edited: std::sync::Mutex::new(Vec::new()),
+        };
+        let mut state = WorkerState::new(
+            PathBuf::from("unused.sqlite"),
+            Duration::from_millis(10),
+            Duration::from_millis(10),
+            Duration::from_secs(1),
         );
+        for id in 1..=5 {
+            state.enqueue_cleanup(100, id, format!("done {id}"));
+        }
+        let (_tx, mut shutdown) = watch::channel(false);
+        // Batch 1 starts 1..=4 which hang past CLEANUP_BATCH_BUDGET; 5 is unattempted.
+        state
+            .drain_cleanup_batch(&transport, &mut shutdown, MAX_CLEANUP_PER_BATCH)
+            .await;
+        // 1..=4 must now be backed off at the tail with attempts==1, leaving 5 at the front.
+        assert_eq!(state.cleanup_queue.front().map(|i| i.message_id), Some(5));
+        assert!(
+            state
+                .cleanup_queue
+                .iter()
+                .filter(|i| i.message_id <= 4)
+                .all(|i| i.attempts == 1)
+        );
+        // Batch 2 immediately finalizes healthy card #5 without being starved by 1..=4 (R3-M5).
+        state
+            .drain_cleanup_batch(&transport, &mut shutdown, MAX_CLEANUP_PER_BATCH)
+            .await;
+        assert_eq!(*transport.edited.lock().unwrap(), vec![5]);
     }
 }

@@ -76,9 +76,25 @@ pub struct ResidentLifecycleSnapshot {
     pub process_id: Option<u32>,
 }
 
+pub(super) type ConfigFactory =
+    Arc<dyn Fn(u64) -> Result<AppServerConfig, AppServerError> + Send + Sync>;
+
+pub(super) enum PendingConfigSource {
+    Direct(AppServerConfig),
+    Factory(ConfigFactory),
+}
+
+pub(super) struct PendingConfig {
+    pub(super) id: u64,
+    pub(super) source: PendingConfigSource,
+}
+
 pub(super) struct ResidentConfig {
     pub(super) active: AppServerConfig,
-    pub(super) pending: Option<AppServerConfig>,
+    pub(super) pending: Option<PendingConfig>,
+    pub(super) fallback_pending: Vec<PendingConfig>,
+    pub(super) next_pending_id: u64,
+    pub(super) committed_id: u64,
 }
 
 impl ResidentConfig {
@@ -86,7 +102,31 @@ impl ResidentConfig {
         Self {
             active,
             pending: None,
+            fallback_pending: Vec::new(),
+            next_pending_id: 1,
+            committed_id: 0,
         }
+    }
+
+    pub(super) fn allocate_pending_id(&mut self) -> u64 {
+        let id = self.next_pending_id;
+        self.next_pending_id = self.next_pending_id.wrapping_add(1).max(1);
+        id
+    }
+
+    pub(super) fn stage_with_id(&mut self, id: u64, source: PendingConfigSource) {
+        if let Some(prev) = self.pending.replace(PendingConfig { id, source }) {
+            self.fallback_pending.push(prev);
+            while self.fallback_pending.len() > 16 {
+                let _ = self.fallback_pending.remove(0);
+            }
+        }
+    }
+
+    pub(super) fn stage(&mut self, source: PendingConfigSource) -> u64 {
+        let id = self.allocate_pending_id();
+        self.stage_with_id(id, source);
+        id
     }
 }
 
@@ -177,6 +217,58 @@ impl ResidentAppServer {
             .active
             .executable
             .clone()
+    }
+
+    #[must_use]
+    pub fn committed_config_id(&self) -> u64 {
+        self.config
+            .lock()
+            .expect("resident config lock")
+            .committed_id
+    }
+
+    /// Returns all currently active pending/fallback config commit IDs (used to prune failed or
+    /// superseded selection records deterministically, L2).
+    #[must_use]
+    pub fn active_pending_config_ids(&self) -> Vec<u64> {
+        self.config_commit_snapshot().1
+    }
+
+    /// Coherent `(committed_id, pending + fallback IDs)` taken under one config lock, so a
+    /// commit can never land between reading the committed ID and the still-pending IDs.
+    #[must_use]
+    pub fn config_commit_snapshot(&self) -> (u64, Vec<u64>) {
+        let cfg = self.config.lock().expect("resident config lock");
+        let mut ids = Vec::with_capacity(cfg.fallback_pending.len() + 1);
+        if let Some(pending) = &cfg.pending {
+            ids.push(pending.id);
+        }
+        ids.extend(cfg.fallback_pending.iter().map(|entry| entry.id));
+        (cfg.committed_id, ids)
+    }
+
+    #[must_use]
+    pub fn executable_snapshot(&self) -> (u64, std::path::PathBuf) {
+        let (generation, exe, _) = self.executable_lease_snapshot();
+        (generation, exe)
+    }
+
+    #[must_use]
+    pub fn executable_lease_snapshot(&self) -> (u64, std::path::PathBuf, Vec<Arc<std::fs::File>>) {
+        loop {
+            let before = self.state.generation();
+            let (exe, leases) = {
+                let cfg = self.config.lock().expect("resident config lock");
+                (
+                    cfg.active.executable.clone(),
+                    cfg.active.retained_executable_files.clone(),
+                )
+            };
+            let after = self.state.generation();
+            if before == after {
+                return (before, exe, leases);
+            }
+        }
     }
 
     #[allow(clippy::unused_async)] // Preserve the existing async resident API.

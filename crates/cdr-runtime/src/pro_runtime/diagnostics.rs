@@ -61,6 +61,16 @@ pub(super) fn restart_failure(mut error: ProError, source: &AppServerError) -> P
     error
 }
 
+pub(super) fn resident_generation_changed() -> ProError {
+    ProError::Preflight(RuntimeDiagnostic {
+        stage: DiagnosticStage::ResidentAppServer,
+        code: DiagnosticCode::ResidentSnapshotFailed,
+        public_message: "The Codex runtime refreshed while preparing !pro.".into(),
+        recovery_action: "Retry !pro in a moment.".into(),
+        internal_detail: "app-server generation changed during preflight plugin capture".into(),
+    })
+}
+
 fn failure(
     code: DiagnosticCode,
     public_message: &str,
